@@ -1,35 +1,42 @@
 import fs from 'node:fs'
-import type { Admin, Sku, SkuInput, StockLog, User } from '@weshop/shared'
+import type { Admin, Product, Sku, SkuInput, StockLog, User } from '@weshop/shared'
 import { ADMIN_PASSWORD, ADMIN_USERNAME, UPLOAD_DIR } from './config.js'
-import { createDatabaseAdapter } from './database.js'
+import {
+  closeDatabase,
+  databaseNow,
+  entityId,
+  getDb,
+  inTransaction,
+  prisma,
+  toApi,
+} from './database.js'
+import type { EntityId } from './database.js'
 import { logger } from './logger.js'
 import { hashPassword } from './password.js'
-import { initializeSchema } from './schema.js'
+
+export { closeDatabase, databaseNow, entityId, getDb, inTransaction, prisma, toApi }
 
 fs.mkdirSync(UPLOAD_DIR, { recursive: true })
-
-export const db = createDatabaseAdapter()
-await initializeSchema(db)
-logger.info('MySQL 数据库已初始化')
-
-type EntityId = number | string | bigint
+await prisma.$connect()
+logger.info('Prisma 数据库连接已就绪')
 
 export async function getImages(productId: EntityId): Promise<string[]> {
-  const rows = await db.prepare(
-    'SELECT url FROM product_images WHERE product_id=? ORDER BY sort_order, id',
-  ).all<{ url: string }>(productId)
+  const rows = await getDb().productImage.findMany({
+    where: { product_id: entityId(productId) },
+    select: { url: true },
+    orderBy: [{ sort_order: 'asc' }, { id: 'asc' }],
+  })
   return rows.map((row) => row.url)
 }
 
-/** 批量读取商品图片并保持组内 sort_order / id 顺序，避免列表逐项查询 */
 export async function getImagesForProducts(productIds: EntityId[]): Promise<Map<number, string[]>> {
   const grouped = new Map<number, string[]>()
   if (productIds.length === 0) return grouped
-  const placeholders = productIds.map(() => '?').join(',')
-  const rows = await db.prepare(
-    `SELECT product_id, url FROM product_images WHERE product_id IN (${placeholders})
-     ORDER BY product_id, sort_order, id`,
-  ).all<{ product_id: number, url: string }>(...productIds)
+  const rows = await getDb().productImage.findMany({
+    where: { product_id: { in: productIds.map(entityId) } },
+    select: { product_id: true, url: true },
+    orderBy: [{ product_id: 'asc' }, { sort_order: 'asc' }, { id: 'asc' }],
+  })
   for (const row of rows) {
     const id = Number(row.product_id)
     grouped.set(id, [...(grouped.get(id) ?? []), row.url])
@@ -38,120 +45,133 @@ export async function getImagesForProducts(productIds: EntityId[]): Promise<Map<
 }
 
 export async function replaceImages(productId: EntityId, images: string[]): Promise<void> {
-  await db.prepare('DELETE FROM product_images WHERE product_id=?').run(productId)
-  const insert = db.prepare('INSERT INTO product_images (product_id, url, sort_order) VALUES (?, ?, ?)')
-  for (const [index, url] of images.entries()) await insert.run(productId, url, index)
-}
-
-export async function getProduct(id: EntityId): Promise<Record<string, unknown> | undefined> {
-  const product = await db.prepare('SELECT * FROM products WHERE id = ?').get<Record<string, unknown>>(id)
-  if (product) {
-    product.images = await getImages(id)
-    product.skus = await getSkus(id)
+  const id = entityId(productId)
+  await getDb().productImage.deleteMany({ where: { product_id: id } })
+  if (images.length > 0) {
+    await getDb().productImage.createMany({
+      data: images.map((url, sort_order) => ({ product_id: id, url, sort_order })),
+    })
   }
-  return product
 }
 
-/** 商品规格列表（按 sort_order, id 排序） */
+export async function getProduct(id: EntityId): Promise<Product | undefined> {
+  const product = await getDb().product.findUnique({ where: { id: entityId(id) } })
+  if (!product) return undefined
+  return {
+    ...toApi(product),
+    images: await getImages(id),
+    skus: await getSkus(id),
+  } as Product
+}
+
 export async function getSkus(productId: EntityId): Promise<Sku[]> {
-  return db.prepare('SELECT * FROM product_skus WHERE product_id=? ORDER BY sort_order, id').all<Sku>(productId)
+  const rows = await getDb().productSku.findMany({
+    where: { product_id: entityId(productId) },
+    orderBy: [{ sort_order: 'asc' }, { id: 'asc' }],
+  })
+  return toApi(rows)
 }
 
-/** 批量读取商品规格并保持组内排序，空 id 列表不生成 IN () */
 export async function getSkusForProducts(productIds: EntityId[]): Promise<Map<number, Sku[]>> {
   const grouped = new Map<number, Sku[]>()
   if (productIds.length === 0) return grouped
-  const placeholders = productIds.map(() => '?').join(',')
-  const rows = await db.prepare(
-    `SELECT * FROM product_skus WHERE product_id IN (${placeholders})
-     ORDER BY product_id, sort_order, id`,
-  ).all<Sku>(...productIds)
-  for (const row of rows) {
-    const id = Number(row.product_id)
-    grouped.set(id, [...(grouped.get(id) ?? []), row])
+  const rows = await getDb().productSku.findMany({
+    where: { product_id: { in: productIds.map(entityId) } },
+    orderBy: [{ product_id: 'asc' }, { sort_order: 'asc' }, { id: 'asc' }],
+  })
+  for (const row of toApi(rows)) {
+    grouped.set(row.product_id, [...(grouped.get(row.product_id) ?? []), row])
   }
   return grouped
 }
 
-/**
- * 全量替换商品规格：有 id 更新、无 id 新建、缺失 id 删除（被删规格的购物车项由外键级联清掉）。
- * 返回被删除规格的图片地址，供事务提交后做文件清理。
- */
+/** 全量替换商品规格，并返回被删除规格的图片供事务提交后清理 */
 export async function replaceSkus(productId: EntityId, skus: SkuInput[]): Promise<string[]> {
-  const existing = await getSkus(productId)
-  const keepIds = new Set(skus.filter((s) => s.id !== undefined).map((s) => Number(s.id)))
-  const removed = existing.filter((s) => !keepIds.has(s.id))
-  const del = db.prepare('DELETE FROM product_skus WHERE id=? AND product_id=?')
-  for (const sku of removed) await del.run(sku.id, productId)
+  const id = entityId(productId)
+  const existing = await getDb().productSku.findMany({ where: { product_id: id } })
+  const keepIds = skus.filter((sku) => sku.id !== undefined).map((sku) => entityId(sku.id!))
+  const removed = existing.filter((sku) => !keepIds.includes(sku.id))
+  if (removed.length > 0) {
+    await getDb().productSku.deleteMany({
+      where: { product_id: id, id: { in: removed.map((sku) => sku.id) } },
+    })
+  }
 
-  const update = db.prepare(
-    `UPDATE product_skus SET name=?, price=?, stock=?, image=?, sort_order=?,
-     updated_at=NOW() WHERE id=? AND product_id=?`,
-  )
-  const insert = db.prepare(
-    'INSERT INTO product_skus (product_id, name, price, stock, image, sort_order) VALUES (?, ?, ?, ?, ?, ?)',
-  )
   for (const [index, sku] of skus.entries()) {
-    const image = sku.image ?? ''
-    if (sku.id !== undefined) await update.run(sku.name, sku.price, sku.stock, image, index, sku.id, productId)
-    else await insert.run(productId, sku.name, sku.price, sku.stock, image, index)
+    const data = {
+      name: sku.name,
+      price: sku.price,
+      stock: sku.stock,
+      image: sku.image ?? '',
+      sort_order: index,
+    }
+    if (sku.id !== undefined) {
+      await getDb().productSku.updateMany({
+        where: { id: entityId(sku.id), product_id: id },
+        data: { ...data, updated_at: databaseNow() },
+      })
+    }
+    else {
+      await getDb().productSku.create({ data: { ...data, product_id: id } })
+    }
   }
   return removed.map((sku) => sku.image).filter(Boolean)
 }
 
-/** 把 SKU 的最低价 / 库存总和写回 products 派生字段（列表排序、低库存过滤、统计都依赖它们） */
+/** 把 SKU 的最低价 / 库存总和写回 products 派生字段 */
 export async function syncProductDerivedFields(productId: EntityId): Promise<void> {
-  await db.prepare(
-    `UPDATE products SET
-       price = COALESCE((SELECT MIN(price) FROM product_skus WHERE product_id=?), price),
-       stock = COALESCE((SELECT SUM(stock) FROM product_skus WHERE product_id=?), stock),
-       updated_at=NOW()
-     WHERE id=?`,
-  ).run(productId, productId, productId)
+  const id = entityId(productId)
+  const aggregate = await getDb().productSku.aggregate({
+    where: { product_id: id },
+    _min: { price: true },
+    _sum: { stock: true },
+  })
+  await getDb().product.updateMany({
+    where: { id },
+    data: {
+      ...(aggregate._min.price !== null ? { price: aggregate._min.price } : {}),
+      ...(aggregate._sum.stock !== null ? { stock: aggregate._sum.stock } : {}),
+      updated_at: databaseNow(),
+    },
+  })
 }
 
 export interface StockLogEntry {
-  product_id: number | string | bigint
+  product_id: EntityId
   sku_id: number
   sku_name: string
-  /** 变动量：正数入库、负数出库 */
   delta: number
-  /** 变动后该 SKU 的库存 */
   stock_after: number
   reason: StockLog['reason']
-  /** 订单号或说明 */
   ref?: string
-  /** 操作者，形如 admin:<aid> / user:<uid> */
   operator?: string
 }
 
 export async function writeStockLog(entry: StockLogEntry): Promise<void> {
-  await db.prepare(
-    `INSERT INTO stock_logs (product_id, sku_id, sku_name, delta, stock_after, reason, ref, operator)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    entry.product_id,
-    entry.sku_id,
-    entry.sku_name,
-    entry.delta,
-    entry.stock_after,
-    entry.reason,
-    entry.ref ?? '',
-    entry.operator ?? '',
-  )
+  await getDb().stockLog.create({
+    data: {
+      product_id: entityId(entry.product_id),
+      sku_id: entityId(entry.sku_id),
+      sku_name: entry.sku_name,
+      delta: entry.delta,
+      stock_after: entry.stock_after,
+      reason: entry.reason,
+      ref: entry.ref ?? '',
+      operator: entry.operator ?? '',
+    },
+  })
 }
 
 export async function productExists(id: EntityId): Promise<boolean> {
-  return Boolean(await db.prepare('SELECT 1 FROM products WHERE id=?').get(id))
+  return Boolean(await getDb().product.findUnique({
+    where: { id: entityId(id) },
+    select: { id: true },
+  }))
 }
 
-/** 在事务中执行 fn，出错自动回滚，事务内所有查询绑定同一 MySQL 连接 */
-export function inTransaction<T>(fn: () => Promise<T>): Promise<T> {
-  return db.transaction(fn)
-}
-
-export async function getUserById(id: number): Promise<User | undefined> {
-  return db.prepare('SELECT * FROM users WHERE id=?').get<User>(id)
+export async function getUserById(id: EntityId): Promise<User | undefined> {
+  const user = await getDb().user.findUnique({ where: { id: entityId(id) } })
+  return user ? toApi(user) as User : undefined
 }
 
 /** 按 openid 查找或创建用户；资料字段非空时同步更新 */
@@ -161,62 +181,101 @@ export async function upsertUserByOpenid(
 ): Promise<User> {
   const nick = profile.nick_name?.trim()
   const avatar = profile.avatar_url?.trim()
-  const existing = await db.prepare('SELECT * FROM users WHERE openid=?').get<User>(openid)
-  if (existing) {
-    if (nick || avatar) {
-      await db.prepare(
-        `UPDATE users SET nick_name=COALESCE(?, nick_name), avatar_url=COALESCE(?, avatar_url),
-         updated_at=NOW() WHERE id=?`,
-      ).run(nick || null, avatar || null, existing.id)
-      return (await getUserById(existing.id))!
-    }
-    return existing
-  }
-  const result = await db.prepare(
-    'INSERT INTO users (openid, nick_name, avatar_url) VALUES (?, ?, ?)',
-  ).run(openid, nick || '微信用户', avatar || '')
-  return (await getUserById(result.lastInsertRowid))!
+  const hasProfile = Boolean(nick || avatar)
+  const user = await getDb().user.upsert({
+    where: { openid },
+    create: {
+      openid,
+      nick_name: nick || '微信用户',
+      avatar_url: avatar || '',
+    },
+    update: {
+      ...(nick ? { nick_name: nick } : {}),
+      ...(avatar ? { avatar_url: avatar } : {}),
+      ...(hasProfile ? { updated_at: databaseNow() } : {}),
+    },
+  })
+  return toApi(user) as User
 }
 
-export async function getAdminById(id: number): Promise<Admin | undefined> {
-  return db.prepare('SELECT id, username, created_at, updated_at FROM admins WHERE id=?').get<Admin>(id)
+const adminPublicSelect = {
+  id: true,
+  username: true,
+  status: true,
+  is_super_admin: true,
+  created_at: true,
+  updated_at: true,
+} as const
+
+export async function getAdminById(id: EntityId): Promise<Admin | undefined> {
+  const admin = await getDb().admin.findUnique({
+    where: { id: entityId(id) },
+    select: adminPublicSelect,
+  })
+  return admin ? toApi(admin) as Admin : undefined
 }
 
-/** 按用户名查管理员（含密码哈希，仅用于登录校验） */
+export async function listAdmins(): Promise<Admin[]> {
+  const admins = await getDb().admin.findMany({
+    select: adminPublicSelect,
+    orderBy: [{ is_super_admin: 'desc' }, { id: 'asc' }],
+  })
+  return toApi(admins) as Admin[]
+}
+
 export async function getAdminAuthByUsername(
   username: string,
 ): Promise<(Admin & { password_hash: string }) | undefined> {
-  return db.prepare('SELECT * FROM admins WHERE username=?').get<Admin & { password_hash: string }>(username)
+  const admin = await getDb().admin.findUnique({ where: { username } })
+  return admin ? toApi(admin) as Admin & { password_hash: string } : undefined
 }
 
-/** 按 id 查管理员（含密码哈希与令牌版本，仅用于鉴权与改密校验，不要直接返回给前端） */
 export async function getAdminAuthById(
-  id: number,
+  id: EntityId,
 ): Promise<(Admin & { password_hash: string, token_version: number }) | undefined> {
-  return db.prepare('SELECT * FROM admins WHERE id=?').get<Admin & { password_hash: string, token_version: number }>(id)
+  const admin = await getDb().admin.findUnique({ where: { id: entityId(id) } })
+  return admin ? toApi(admin) as Admin & { password_hash: string, token_version: number } : undefined
 }
 
-/** 修改管理员密码：更新哈希并递增 token_version，使该管理员既有令牌全部立即失效 */
-export async function updateAdminPassword(id: number, passwordHash: string): Promise<void> {
-  await db.prepare(
-    `UPDATE admins SET password_hash=?, token_version=token_version+1,
-     updated_at=NOW() WHERE id=?`,
-  ).run(passwordHash, id)
+export async function updateAdminPassword(id: EntityId, passwordHash: string): Promise<void> {
+  await getDb().admin.update({
+    where: { id: entityId(id) },
+    data: {
+      password_hash: passwordHash,
+      token_version: { increment: 1 },
+      updated_at: databaseNow(),
+    },
+  })
 }
 
-export async function createAdmin(username: string, passwordHash: string): Promise<Admin> {
-  const result = await db.prepare('INSERT INTO admins (username, password_hash) VALUES (?, ?)').run(username, passwordHash)
-  return (await getAdminById(result.lastInsertRowid))!
+export async function updateAdminStatus(id: EntityId, status: Admin['status']): Promise<void> {
+  await getDb().admin.update({
+    where: { id: entityId(id) },
+    data: {
+      status,
+      // 禁用与恢复都吊销旧令牌，避免禁用前签发的会话被再次使用
+      token_version: { increment: 1 },
+      updated_at: databaseNow(),
+    },
+  })
 }
 
-const adminCount = await db.prepare('SELECT COUNT(*) AS n FROM admins').get<{ n: number }>()
-if (adminCount!.n === 0) {
-  await createAdmin(ADMIN_USERNAME, await hashPassword(ADMIN_PASSWORD))
+export async function deleteAdmin(id: EntityId): Promise<void> {
+  await getDb().admin.delete({ where: { id: entityId(id) } })
+}
+
+export async function createAdmin(username: string, passwordHash: string, isSuperAdmin = false): Promise<Admin> {
+  const admin = await getDb().admin.create({
+    data: { username, password_hash: passwordHash, is_super_admin: isSuperAdmin },
+    select: adminPublicSelect,
+  })
+  return toApi(admin) as Admin
+}
+
+const adminCount = await getDb().admin.count()
+if (adminCount === 0) {
+  await createAdmin(ADMIN_USERNAME, await hashPassword(ADMIN_PASSWORD), true)
   logger.warn(
     `已创建初始管理员账号（username=${ADMIN_USERNAME}）；生产环境请务必通过 API_ADMIN_USERNAME/API_ADMIN_PASSWORD 覆盖默认口令`,
   )
-}
-
-export async function closeDatabase(): Promise<void> {
-  await db.close()
 }

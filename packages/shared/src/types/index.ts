@@ -5,5 +5,6 @@ export * from "./admin.js";
 export * from "./address.js";
 export * from "./cart.js";
 export * from "./order.js";
+export * from "./shipment.js";
 export * from "./stats.js";
 export * from "./system-settings.js";

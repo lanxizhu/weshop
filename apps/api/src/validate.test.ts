@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import {
   validateAddress,
+  validateAdminCreate,
+  validateAdminPassword,
+  validateAdminStatus,
   validateCartAdd,
   validateCartQuantity,
   validateOrderCreate,
   validatePasswordStrength,
   validateProduct,
   validateProfile,
+  validateShipment,
+  validateShippingIntegration,
   validateStockDelta,
   validateSystemSettings,
 } from './validate.js'
@@ -62,15 +67,74 @@ describe('validateOrderCreate', () => {
   })
 })
 
+describe('validateShipment', () => {
+  it('规范化承运商与运单号', () => {
+    expect(validateShipment({ carrier_code: ' sf ', tracking_no: ' SF123456789 ' }).value).toEqual({
+      carrier_code: 'sf',
+      tracking_no: 'SF123456789',
+    })
+  })
+
+  it('拒绝不支持的承运商和非法运单号', () => {
+    expect(validateShipment({ carrier_code: 'unknown', tracking_no: 'SF1234' }).errors).toContain('请选择有效的快递公司')
+    for (const trackingNo of ['', 'abc', 'SF 1234', 'SF_1234', `-SF1234`, `A${'1'.repeat(64)}`]) {
+      expect(validateShipment({ carrier_code: 'sf', tracking_no: trackingNo }).errors).toContain(
+        '运单号需为 4~64 位字母、数字或连字符，且以字母或数字开头'
+      )
+    }
+  })
+})
+
+describe('validateShippingIntegration', () => {
+  it('接受不少于 30 分钟的查询缓存', () => {
+    expect(validateShippingIntegration({ enabled: true, cache_seconds: '1800' }).value).toEqual({
+      enabled: true,
+      cache_seconds: 1800,
+    })
+  })
+
+  it('拒绝突破快递100查询频率或非法开关', () => {
+    for (const cacheSeconds of [1799, 86401, 1800.5, 'abc']) {
+      expect(validateShippingIntegration({ enabled: true, cache_seconds: cacheSeconds }).errors).toContain(
+        '查询缓存需为 1800~86400 秒的整数'
+      )
+    }
+    expect(validateShippingIntegration({ enabled: 'yes', cache_seconds: 1800 }).errors).toContain(
+      '启禁用状态必须是布尔值'
+    )
+  })
+})
+
 describe('validatePasswordStrength', () => {
   it('要求长度、字母和数字同时满足', () => {
     expect(validatePasswordStrength('short')).not.toHaveLength(0)
     expect(validatePasswordStrength('onlyletters')).not.toHaveLength(0)
     expect(validatePasswordStrength('12345678')).not.toHaveLength(0)
+    expect(validatePasswordStrength(`a1${'x'.repeat(127)}`)).not.toHaveLength(0)
     expect(validatePasswordStrength('admin123')).toHaveLength(0)
   })
 })
 
+describe('后台账号请求校验', () => {
+  it('规范用户名并校验密码与状态', () => {
+    expect(validateAdminCreate({ username: ' operator_01 ', password: 'admin123' }).value).toEqual({
+      username: 'operator_01',
+      password: 'admin123',
+    })
+    expect(validateAdminPassword({ password: 'newpass123' }).errors).toBeUndefined()
+    expect(validateAdminStatus({ status: 'disabled' }).value).toEqual({ status: 'disabled' })
+  })
+
+  it('拒绝非法用户名、弱密码和未知状态', () => {
+    for (const username of ['ab', '1admin', '中文账号', 'a'.repeat(33), 'admin name']) {
+      expect(validateAdminCreate({ username, password: 'admin123' }).errors).toContain(
+        '用户名需为 3~32 位，以字母开头，仅含字母、数字、下划线或连字符'
+      )
+    }
+    expect(validateAdminCreate({ username: 'operator', password: 'short' }).errors).toContain('新密码长度不能少于 8 位')
+    expect(validateAdminStatus({ status: 'unknown' }).errors).toContain('状态不合法')
+  })
+})
 
 describe('validateSystemSettings', () => {
   it('规范化网站品牌信息与图片地址', () => {

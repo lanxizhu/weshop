@@ -1,8 +1,10 @@
-import type { AdminOrder, OrderStatus } from '@weshop/shared'
+import type { AdminOrder, OrderStatus, ShippingCarrierCode } from '@weshop/shared'
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
+import { SHIPMENT_TRACK_STATE_TEXT } from '@weshop/shared'
 import { Download, Eye, Search } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
+import { ShipmentFormFields } from '@/components/shipment-form-fields'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -50,7 +52,7 @@ const fmtTime = (s: string | null) => (s ? s.slice(0, 16) : '-')
 
 const PAGE_SIZE = 10
 const SKELETON_ROWS = Array.from({ length: 5 }, (_, i) => `order-row-${i}`)
-const SKELETON_CELLS = Array.from({ length: 8 }, (_, i) => `order-cell-${i}`)
+const SKELETON_CELLS = Array.from({ length: 9 }, (_, i) => `order-cell-${i}`)
 const DETAIL_SKELETONS = Array.from({ length: 6 }, (_, i) => `detail-${i}`)
 
 const STATUS_META: Record<OrderStatus, { label: string, badge: 'default' | 'secondary' | 'destructive' | 'outline', className?: string }> = {
@@ -101,6 +103,8 @@ export default function Orders() {
   const [detail, setDetail] = useState<AdminOrder | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [confirmingShip, setConfirmingShip] = useState(false)
+  const [shipCarrierCode, setShipCarrierCode] = useState<ShippingCarrierCode | ''>('')
+  const [shipTrackingNo, setShipTrackingNo] = useState('')
   const [confirmingCancel, setConfirmingCancel] = useState(false)
   const [cancelReason, setCancelReason] = useState('')
   const [acting, setActing] = useState(false)
@@ -197,12 +201,21 @@ export default function Orders() {
   async function handleShip() {
     if (!detail)
       return
+    if (!shipCarrierCode || !shipTrackingNo.trim()) {
+      toast.error('请选择快递公司并填写运单号')
+      return
+    }
     setActing(true)
     try {
-      const { order } = await shipOrder(detail.id)
+      const { order } = await shipOrder(detail.id, {
+        carrier_code: shipCarrierCode,
+        tracking_no: shipTrackingNo.trim(),
+      })
       toast.success(`订单 ${order.order_no} 已发货`)
       setDetail(order)
       setConfirmingShip(false)
+      setShipCarrierCode('')
+      setShipTrackingNo('')
       await load()
     }
     catch (e) {
@@ -288,6 +301,7 @@ export default function Orders() {
                 <TableHead>金额</TableHead>
                 <TableHead>商品数</TableHead>
                 <TableHead>状态</TableHead>
+                <TableHead>快递信息</TableHead>
                 <TableHead>下单时间</TableHead>
                 <TableHead className="text-right">操作</TableHead>
               </TableRow>
@@ -308,7 +322,7 @@ export default function Orders() {
                 : orders.length === 0
                   ? (
                       <TableRow>
-                        <TableCell colSpan={8} className="h-24 text-center text-muted-foreground">
+                        <TableCell colSpan={9} className="h-24 text-center text-muted-foreground">
                           没有找到匹配的订单
                         </TableCell>
                       </TableRow>
@@ -323,6 +337,16 @@ export default function Orders() {
                           <TableCell>{itemCount(o)}</TableCell>
                           <TableCell>
                             <StatusBadge status={o.status} />
+                          </TableCell>
+                          <TableCell>
+                            {o.shipment
+                              ? (
+                                  <div className="space-y-0.5">
+                                    <div>{o.shipment.carrier_name}</div>
+                                    <div className="font-mono text-xs text-muted-foreground">{o.shipment.tracking_no}</div>
+                                  </div>
+                                )
+                              : <span className="text-muted-foreground">-</span>}
                           </TableCell>
                           <TableCell className="text-muted-foreground">{fmtTime(o.created_at)}</TableCell>
                           <TableCell className="text-right">
@@ -470,6 +494,50 @@ export default function Orders() {
                     </div>
                   </div>
 
+                  {(detail.shipment || detail.status === 'shipped' || detail.status === 'completed') && (
+                    <div>
+                      <h3 className="mb-2 text-sm font-medium">快递信息</h3>
+                      {detail.shipment
+                        ? (
+                            <div className="space-y-3">
+                              <div className="grid grid-cols-2 gap-x-6 gap-y-2 text-sm">
+                                <div>
+                                  <span className="text-muted-foreground">快递公司：</span>
+                                  {detail.shipment.carrier_name}
+                                </div>
+                                <div>
+                                  <span className="text-muted-foreground">运单号：</span>
+                                  <span className="font-mono text-xs">{detail.shipment.tracking_no}</span>
+                                </div>
+                                <div>
+                                  <span className="text-muted-foreground">轨迹状态：</span>
+                                  {SHIPMENT_TRACK_STATE_TEXT[detail.shipment.track_state] ?? '未查询'}
+                                </div>
+                                <div className="text-muted-foreground">
+                                  最近同步：
+                                  {fmtTime(detail.shipment.track_synced_at)}
+                                </div>
+                              </div>
+                              {detail.shipment.track_error && (
+                                <p className="text-sm text-destructive">{detail.shipment.track_error}</p>
+                              )}
+                              {detail.shipment.tracks && detail.shipment.tracks.length > 0 && (
+                                <ol className="max-h-48 space-y-3 overflow-y-auto border-l pl-4">
+                                  {detail.shipment.tracks.map(track => (
+                                    <li key={track.id} className="relative text-sm">
+                                      <span className="absolute -left-[21px] top-1.5 h-2 w-2 rounded-full bg-primary" />
+                                      <div className="text-xs text-muted-foreground">{track.ftime || track.time}</div>
+                                      <div>{track.context}</div>
+                                    </li>
+                                  ))}
+                                </ol>
+                              )}
+                            </div>
+                          )
+                        : <p className="text-sm text-muted-foreground">历史订单暂无快递录单信息</p>}
+                    </div>
+                  )}
+
                   <div>
                     <h3 className="mb-2 text-sm font-medium">时间线</h3>
                     <ul className="space-y-1 text-sm">
@@ -492,7 +560,14 @@ export default function Orders() {
 
           <DialogFooter>
             {detail?.status === 'paid' && (
-              <Button onClick={() => setConfirmingShip(true)} disabled={acting}>
+              <Button
+                onClick={() => {
+                  setShipCarrierCode('')
+                  setShipTrackingNo('')
+                  setConfirmingShip(true)
+                }}
+                disabled={acting}
+              >
                 发货
               </Button>
             )}
@@ -505,26 +580,34 @@ export default function Orders() {
         </DialogContent>
       </Dialog>
 
-      <AlertDialog open={confirmingShip} onOpenChange={setConfirmingShip}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>确认发货？</AlertDialogTitle>
-            <AlertDialogDescription>
+      <Dialog open={confirmingShip} onOpenChange={open => !acting && setConfirmingShip(open)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>填写发货信息</DialogTitle>
+            <DialogDescription>
               订单
               {' '}
               {detail?.order_no}
               {' '}
-              将标记为「待收货」。
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={acting}>取消</AlertDialogCancel>
-            <AlertDialogAction onClick={handleShip} disabled={acting}>
-              确认发货
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+              发货后将标记为「待收货」，一笔订单仅可录入一个包裹。
+            </DialogDescription>
+          </DialogHeader>
+          <ShipmentFormFields
+            idPrefix="order-ship"
+            carrierCode={shipCarrierCode}
+            trackingNo={shipTrackingNo}
+            disabled={acting}
+            onCarrierCodeChange={setShipCarrierCode}
+            onTrackingNoChange={setShipTrackingNo}
+          />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmingShip(false)} disabled={acting}>取消</Button>
+            <Button onClick={handleShip} disabled={acting}>
+              {acting ? '发货中…' : '确认发货'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <AlertDialog open={confirmingCancel} onOpenChange={setConfirmingCancel}>
         <AlertDialogContent>

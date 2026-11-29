@@ -1,7 +1,11 @@
 import { Router } from 'express'
-import type { AdminOrder, Order, OrderStatus } from '@weshop/shared'
-import { db, inTransaction } from '../db.js'
+import type { AdminOrder, OrderStatus } from '@weshop/shared'
+import { SHIPPING_CARRIERS } from '@weshop/shared'
+import { databaseNow, entityId, getDb, inTransaction, toApi } from '../db.js'
+import type { Order as OrderRow, Prisma, Shipment as ShipmentRow } from '../generated/prisma/client.js'
 import { escapeCsvCell } from '../utils/csv.js'
+import { isUniqueConstraintError } from '../utils/prisma-error.js'
+import { validateShipment } from '../validate.js'
 import { cancelOrderAndRestock, getOrderItems, getOrderItemsForOrders } from './orders.js'
 
 // 鉴权由 app.ts 挂载点的 requireAdmin 统一处理
@@ -9,32 +13,36 @@ export const adminOrdersRouter = Router()
 
 const ORDER_STATUSES: OrderStatus[] = ['pending', 'paid', 'shipped', 'completed', 'cancelled']
 
-interface AdminOrderRow extends Omit<Order, 'items'> {
-  nick_name: string
+type OrderWithUser = OrderRow & { user: { nick_name: string }, shipment: ShipmentRow | null }
+
+function withoutUser(row: OrderWithUser): Omit<AdminOrder, 'items'> {
+  const { user, ...order } = row
+  return { ...toApi(order), nick_name: user.nick_name } as Omit<AdminOrder, 'items'>
 }
 
-async function getAdminOrder(id: number | string): Promise<AdminOrder | undefined> {
-  const order = await db.prepare(
-    'SELECT o.*, u.nick_name FROM orders o JOIN users u ON u.id = o.user_id WHERE o.id=?',
-  ).get<AdminOrderRow>(id)
-  return order ? { ...order, items: await getOrderItems(order.id) } : undefined
+async function getAdminOrder(id: number | string | bigint): Promise<AdminOrder | undefined> {
+  const order = await getDb().order.findUnique({
+    where: { id: entityId(id) },
+    include: {
+      user: { select: { nick_name: true } },
+      shipment: { include: { tracks: { orderBy: { sort_order: 'asc' } } } },
+    },
+  })
+  return order ? { ...withoutUser(order), items: await getOrderItems(order.id) } : undefined
 }
 
-/** 组装订单过滤条件（状态 + 关键词），供列表与 CSV 导出复用 */
-function buildOrderFilter(query: { status?: unknown, keyword?: unknown }) {
+function buildOrderFilter(query: { status?: unknown, keyword?: unknown }): Prisma.OrderWhereInput {
   const status = String(query.status ?? 'all')
   const keyword = String(query.keyword ?? '').trim()
-  const conditions: string[] = []
-  const params: (string | number)[] = []
-  if (status !== 'all' && ORDER_STATUSES.includes(status as OrderStatus)) {
-    conditions.push('o.status=?')
-    params.push(status)
-  }
+  const where: Prisma.OrderWhereInput = {}
+  if (status !== 'all' && ORDER_STATUSES.includes(status as OrderStatus)) where.status = status
   if (keyword) {
-    conditions.push('(o.order_no LIKE ? OR o.receiver LIKE ?)')
-    params.push(`%${keyword}%`, `%${keyword}%`)
+    where.OR = [
+      { order_no: { contains: keyword } },
+      { receiver: { contains: keyword } },
+    ]
   }
-  return { where: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '', params }
+  return where
 }
 
 const STATUS_LABELS: Record<OrderStatus, string> = {
@@ -49,18 +57,23 @@ const STATUS_LABELS: Record<OrderStatus, string> = {
 adminOrdersRouter.get('/', async (req, res) => {
   const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1)
   const pageSize = Math.min(50, Math.max(1, Number.parseInt(String(req.query.pageSize ?? '10'), 10) || 10))
-  const { where, params } = buildOrderFilter(req.query)
+  const where = buildOrderFilter(req.query)
+  const include = { user: { select: { nick_name: true } }, shipment: true } as const
 
-  const count = (await db.prepare(`SELECT COUNT(*) AS n FROM orders o ${where}`).get<{ n: number }>(...params))!
-  const rows = await db.prepare(
-    `SELECT o.*, u.nick_name FROM orders o JOIN users u ON u.id = o.user_id
-     ${where} ORDER BY o.id DESC LIMIT ? OFFSET ?`,
-  ).all<AdminOrderRow>(...params, pageSize, (page - 1) * pageSize)
-
+  const [total, rows] = await Promise.all([
+    getDb().order.count({ where }),
+    getDb().order.findMany({
+      where,
+      include,
+      orderBy: { id: 'desc' },
+      take: pageSize,
+      skip: (page - 1) * pageSize,
+    }),
+  ])
   const itemsByOrder = await getOrderItemsForOrders(rows.map((order) => order.id))
   res.json({
-    orders: rows.map((order) => ({ ...order, items: itemsByOrder.get(order.id) ?? [] })),
-    total: count.n,
+    orders: rows.map((order) => ({ ...withoutUser(order), items: itemsByOrder.get(Number(order.id)) ?? [] })),
+    total,
     page,
     pageSize,
   })
@@ -68,16 +81,19 @@ adminOrdersRouter.get('/', async (req, res) => {
 
 /** 导出当前过滤条件下的订单为 CSV（带 BOM，Excel 打开不乱码；最多 5000 条） */
 adminOrdersRouter.get('/export.csv', async (req, res) => {
-  const { where, params } = buildOrderFilter(req.query)
-  const rows = await db.prepare(
-    `SELECT o.*, u.nick_name FROM orders o JOIN users u ON u.id = o.user_id
-     ${where} ORDER BY o.id DESC LIMIT 5000`,
-  ).all<AdminOrderRow>(...params)
+  const where = buildOrderFilter(req.query)
+  const rows = await getDb().order.findMany({
+    where,
+    include: { user: { select: { nick_name: true } }, shipment: true },
+    orderBy: { id: 'desc' },
+    take: 5000,
+  })
 
   const escape = escapeCsvCell
   const itemsByOrder = await getOrderItemsForOrders(rows.map((order) => order.id))
-  const header = '订单号,买家昵称,收货人,电话,收货地址,商品摘要,件数,金额,状态,备注,下单时间,支付时间,发货时间,完成时间,取消原因'
-  const lines = rows.map((order) => {
+  const header = '订单号,买家昵称,收货人,电话,收货地址,商品摘要,件数,金额,状态,快递公司,运单号,备注,下单时间,支付时间,发货时间,完成时间,取消原因'
+  const lines = rows.map((row) => {
+    const order = withoutUser(row)
     const items = itemsByOrder.get(order.id) ?? []
     const summary = items.map((item) => item.sku_name ? `${item.product_name}[${item.sku_name}] x${item.quantity}` : item.product_name).join('; ')
     const quantity = items.reduce((sum, item) => sum + item.quantity, 0)
@@ -91,6 +107,8 @@ adminOrdersRouter.get('/export.csv', async (req, res) => {
       quantity,
       order.total_amount,
       escape(STATUS_LABELS[order.status] ?? order.status),
+      escape(order.shipment?.carrier_name ?? ''),
+      escape(order.shipment?.tracking_no ?? ''),
       escape(order.remark),
       escape(order.created_at),
       escape(order.paid_at),
@@ -113,17 +131,47 @@ adminOrdersRouter.get('/:id', async (req, res) => {
   res.json({ order })
 })
 
-/** 发货：paid → shipped */
+/** 发货：快递录单与 paid → shipped 同事务提交，一笔订单仅允许一个包裹 */
 adminOrdersRouter.post('/:id/ship', async (req, res) => {
-  const order = await getAdminOrder(req.params.id)
+  const result = validateShipment(req.body)
+  if (result.errors) return res.status(400).json({ errors: result.errors })
+  const order = await getDb().order.findUnique({
+    where: { id: entityId(req.params.id) },
+    select: { id: true, status: true },
+  })
   if (!order) return res.status(404).json({ errors: ['订单不存在'] })
   if (order.status !== 'paid') return res.status(400).json({ errors: ['仅待发货订单可发货'] })
 
-  const changed = await db.prepare(
-    `UPDATE orders SET status='shipped', shipped_at=NOW(), updated_at=NOW()
-     WHERE id=? AND status='paid'`,
-  ).run(order.id)
-  if (changed.changes === 0) return res.status(400).json({ errors: ['仅待发货订单可发货'] })
+  const { carrier_code, tracking_no } = result.value
+  const carrier = SHIPPING_CARRIERS.find(item => item.code === carrier_code)!
+  const shippedAt = databaseNow()
+  try {
+    const claimed = await inTransaction(async () => {
+      const changed = await getDb().order.updateMany({
+        where: { id: order.id, status: 'paid' },
+        data: { status: 'shipped', shipped_at: shippedAt, updated_at: shippedAt },
+      })
+      if (changed.count === 0) return false
+      await getDb().shipment.create({
+        data: {
+          order_id: order.id,
+          carrier_code,
+          carrier_name: carrier.name,
+          tracking_no,
+          created_at: shippedAt,
+          updated_at: shippedAt,
+        },
+      })
+      return true
+    })
+    if (!claimed) return res.status(400).json({ errors: ['仅待发货订单可发货'] })
+  }
+  catch (error) {
+    if (isUniqueConstraintError(error)) {
+      return res.status(400).json({ errors: ['该订单已录单，或相同快递公司与运单号已被使用'] })
+    }
+    throw error
+  }
   res.json({ order: await getAdminOrder(order.id) })
 })
 
@@ -137,10 +185,11 @@ adminOrdersRouter.post('/:id/cancel', async (req, res) => {
 
   const reason = String((req.body as Record<string, unknown> | null)?.reason ?? '').trim() || '商家取消'
   const claimed = await inTransaction(async () => {
-    const changed = await db.prepare(
-      `UPDATE orders SET status='cancelled' WHERE id=? AND status IN ('pending','paid')`,
-    ).run(order.id)
-    if (changed.changes === 0) return false
+    const changed = await getDb().order.updateMany({
+      where: { id: entityId(order.id), status: { in: ['pending', 'paid'] } },
+      data: { status: 'cancelled' },
+    })
+    if (changed.count === 0) return false
     await cancelOrderAndRestock(order.id, reason, `admin:${res.locals.adminId}`)
     return true
   })

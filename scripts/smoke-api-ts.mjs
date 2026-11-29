@@ -37,6 +37,7 @@ const j = (r) => r.json()
 
 // 跨段落共享：订单 CSV、公开商品过滤与订单快照图片回归使用的数据
 let completedOrderNo = ''
+let completedTrackingNo = ''
 let offProductId = 0
 let snapshotUrl = ''
 let originalSettings
@@ -76,6 +77,12 @@ let adminAuth
 
   const noTokenOrders = await fetch(`${BASE}/api/admin/orders`)
   check('GET /admin/orders 无 token 401', noTokenOrders.status === 401)
+
+  const noTokenShipments = await fetch(`${BASE}/api/admin/shipments`)
+  check('GET /admin/shipments 无 token 401', noTokenShipments.status === 401)
+
+  const noTokenIntegration = await fetch(`${BASE}/api/admin/shipping-integration`)
+  check('GET /admin/shipping-integration 无 token 401', noTokenIntegration.status === 401)
 
   const noTokenUsers = await fetch(`${BASE}/api/users`)
   check('GET /users 无 token 401', noTokenUsers.status === 401)
@@ -174,6 +181,128 @@ let adminAuth
 
   // 两轮改密使最早登录拿到的 adminAuth 令牌已吊销，后续段落统一换用恢复后的新令牌
   adminAuth = { 'Content-Type': 'application/json', Authorization: `Bearer ${rlb.token}` }
+}
+
+// 后台用户管理（仅主管理员；独立用户名与登录 IP，结束后清理，不污染开发库）
+{
+  const suffix = Date.now().toString(36)
+  const username = `smoke_${suffix}`
+  const initialPassword = 'Operator123'
+  const nextPassword = 'Operator456'
+  const loginHeaders = { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.241' }
+  const accountLogin = (password) => fetch(`${BASE}/api/admin/auth/login`, {
+    method: 'POST', headers: loginHeaders, body: JSON.stringify({ username, password }),
+  })
+  let managedAdminId = 0
+  try {
+    const noToken = await fetch(`${BASE}/api/admin/users`)
+    check('GET /admin/users 无 token 401', noToken.status === 401)
+
+    const initialList = await fetch(`${BASE}/api/admin/users`, { headers: adminAuth })
+    const initialBody = await j(initialList)
+    const primaryAdmin = initialBody.admins?.find((admin) => admin.is_super_admin)
+    check(
+      'GET /admin/users 主账号 200 且不泄露认证字段',
+      initialList.status === 200 && primaryAdmin?.username === 'admin' &&
+        initialBody.admins.every((admin) => !('password_hash' in admin) && !('token_version' in admin))
+    )
+
+    const weak = await fetch(`${BASE}/api/admin/users`, {
+      method: 'POST', headers: adminAuth, body: JSON.stringify({ username, password: 'short' }),
+    })
+    check('POST /admin/users 弱密码 400', weak.status === 400)
+
+    const created = await fetch(`${BASE}/api/admin/users`, {
+      method: 'POST', headers: adminAuth, body: JSON.stringify({ username, password: initialPassword }),
+    })
+    const createdBody = await j(created)
+    managedAdminId = createdBody.admin?.id ?? 0
+    check(
+      'POST /admin/users 创建普通后台账号 201',
+      created.status === 201 && managedAdminId > 0 && createdBody.admin?.status === 'normal' &&
+        createdBody.admin?.is_super_admin === false && !('password_hash' in createdBody.admin)
+    )
+
+    const duplicate = await fetch(`${BASE}/api/admin/users`, {
+      method: 'POST', headers: adminAuth, body: JSON.stringify({ username, password: initialPassword }),
+    })
+    check('POST /admin/users 重复用户名 409', duplicate.status === 409)
+
+    const login = await accountLogin(initialPassword)
+    const loginBody = await j(login)
+    const accountAuth = { 'Content-Type': 'application/json', Authorization: `Bearer ${loginBody.token}` }
+    check('普通后台账号可登录且无主账号权限', login.status === 200 && loginBody.admin?.is_super_admin === false)
+
+    const forbiddenList = await fetch(`${BASE}/api/admin/users`, { headers: accountAuth })
+    check('普通后台账号读取后台用户列表 403', forbiddenList.status === 403)
+    const forbiddenCreate = await fetch(`${BASE}/api/admin/users`, {
+      method: 'POST', headers: accountAuth,
+      body: JSON.stringify({ username: `other_${suffix}`, password: initialPassword }),
+    })
+    check('普通后台账号新增后台用户 403', forbiddenCreate.status === 403)
+    const normalAdminOrders = await fetch(`${BASE}/api/admin/orders`, { headers: accountAuth })
+    check('普通后台账号仍可访问其他管理接口', normalAdminOrders.status === 200)
+
+    const disablePrimary = await fetch(`${BASE}/api/admin/users/${primaryAdmin?.id}/status`, {
+      method: 'PATCH', headers: adminAuth, body: JSON.stringify({ status: 'disabled' }),
+    })
+    check('主管理员不可禁用', disablePrimary.status === 400)
+    const deletePrimary = await fetch(`${BASE}/api/admin/users/${primaryAdmin?.id}`, {
+      method: 'DELETE', headers: adminAuth,
+    })
+    check('主管理员不可删除', deletePrimary.status === 400)
+
+    const disabled = await fetch(`${BASE}/api/admin/users/${managedAdminId}/status`, {
+      method: 'PATCH', headers: adminAuth, body: JSON.stringify({ status: 'disabled' }),
+    })
+    check('禁用普通后台账号 200', disabled.status === 200 && (await j(disabled)).admin?.status === 'disabled')
+    const disabledTokenMe = await fetch(`${BASE}/api/admin/auth/me`, { headers: accountAuth })
+    check('禁用后旧 token 立即失效', disabledTokenMe.status === 401)
+    const disabledLogin = await accountLogin(initialPassword)
+    check('禁用后正确密码登录 403', disabledLogin.status === 403)
+
+    const enabled = await fetch(`${BASE}/api/admin/users/${managedAdminId}/status`, {
+      method: 'PATCH', headers: adminAuth, body: JSON.stringify({ status: 'normal' }),
+    })
+    check('恢复普通后台账号 200', enabled.status === 200 && (await j(enabled)).admin?.status === 'normal')
+    const enabledLogin = await accountLogin(initialPassword)
+    const enabledBody = await j(enabledLogin)
+    const enabledAuth = { 'Content-Type': 'application/json', Authorization: `Bearer ${enabledBody.token}` }
+    check('恢复后可重新登录', enabledLogin.status === 200)
+
+    const weakReset = await fetch(`${BASE}/api/admin/users/${managedAdminId}/password`, {
+      method: 'PUT', headers: adminAuth, body: JSON.stringify({ password: 'short' }),
+    })
+    check('重置后台账号弱密码 400', weakReset.status === 400)
+    const reset = await fetch(`${BASE}/api/admin/users/${managedAdminId}/password`, {
+      method: 'PUT', headers: adminAuth, body: JSON.stringify({ password: nextPassword }),
+    })
+    check('主账号重置普通后台账号密码 200', reset.status === 200)
+    const oldTokenMe = await fetch(`${BASE}/api/admin/auth/me`, { headers: enabledAuth })
+    check('重置密码后旧 token 立即失效', oldTokenMe.status === 401)
+    const oldPasswordLogin = await accountLogin(initialPassword)
+    check('重置密码后旧密码登录 401', oldPasswordLogin.status === 401)
+    const nextLogin = await accountLogin(nextPassword)
+    const nextBody = await j(nextLogin)
+    check('重置密码后新密码登录 200', nextLogin.status === 200)
+
+    const deleted = await fetch(`${BASE}/api/admin/users/${managedAdminId}`, {
+      method: 'DELETE', headers: adminAuth,
+    })
+    check('删除普通后台账号 200', deleted.status === 200 && (await j(deleted)).deleted === true)
+    managedAdminId = 0
+    const deletedTokenMe = await fetch(`${BASE}/api/admin/auth/me`, {
+      headers: { Authorization: `Bearer ${nextBody.token}` },
+    })
+    check('删除后旧 token 立即失效', deletedTokenMe.status === 401)
+    const deletedLogin = await accountLogin(nextPassword)
+    check('删除后登录 401', deletedLogin.status === 401)
+  }
+  finally {
+    if (managedAdminId) {
+      await fetch(`${BASE}/api/admin/users/${managedAdminId}`, { method: 'DELETE', headers: adminAuth })
+    }
+  }
 }
 
 // 系统设置（公开读取、管理员全量更新，结束时恢复原值）
@@ -906,6 +1035,12 @@ let uploadedUrl
   const adminWithUserToken = await fetch(`${BASE}/api/admin/orders`, { headers: auth })
   check('GET /admin/orders 用户 token 401', adminWithUserToken.status === 401)
 
+  const shipmentsWithUserToken = await fetch(`${BASE}/api/admin/shipments`, { headers: auth })
+  check('GET /admin/shipments 用户 token 401', shipmentsWithUserToken.status === 401)
+
+  const integrationWithUserToken = await fetch(`${BASE}/api/admin/shipping-integration`, { headers: auth })
+  check('GET /admin/shipping-integration 用户 token 401', integrationWithUserToken.status === 401)
+
   const users = await j(await fetch(`${BASE}/api/users`, { headers: adminAuth }))
   const u = users.users.find((x) => x.id === lb.user.id)
   check('GET /users 含新用户且地址数正确', !!u && u.address_count === 1, `address_count=${u?.address_count}`)
@@ -1059,6 +1194,7 @@ let uploadedUrl
       order?.receiver === '王五' && order?.remark === '=尽快发货' && /^WS\d{20}$/.test(order?.order_no ?? ''),
     `order_no=${order?.order_no}`
   )
+  check('新订单未发货时快递信息为 null', order?.shipment === null)
   check(
     '订单明细快照带 sku_id / sku_name / product_image',
     order?.items?.[0]?.sku_id === p1Sku.id && order?.items?.[0]?.sku_name === p1Sku.name &&
@@ -1100,12 +1236,111 @@ let uploadedUrl
   const adminList = await j(await fetch(`${BASE}/api/admin/orders?keyword=${order.order_no}`, { headers: adminAuth }))
   check('GET /admin/orders 关键词搜索命中 + 买家昵称', adminList.total === 1 && adminList.orders[0].nick_name === '微信用户', `total=${adminList.total}`)
 
-  const ship = await fetch(`${BASE}/api/admin/orders/${order.id}/ship`, { method: 'POST', headers: adminAuth })
-  check('POST /admin/orders/:id/ship 发货 200', ship.status === 200 && (await j(ship)).order?.status === 'shipped')
+  const missingShipment = await fetch(`${BASE}/api/admin/orders/${order.id}/ship`, {
+    method: 'POST', headers: adminAuth, body: JSON.stringify({}),
+  })
+  check('发货缺快递公司与运单号返回 400', missingShipment.status === 400)
+
+  const invalidShipment = await fetch(`${BASE}/api/admin/orders/${order.id}/ship`, {
+    method: 'POST', headers: adminAuth,
+    body: JSON.stringify({ carrier_code: 'unknown', tracking_no: 'bad no' }),
+  })
+  check('发货拒绝非法承运商与运单号', invalidShipment.status === 400)
+
+  const trackingNo = `SF${Date.now()}${Math.floor(Math.random() * 1000)}`
+  const ship = await fetch(`${BASE}/api/admin/orders/${order.id}/ship`, {
+    method: 'POST', headers: adminAuth,
+    body: JSON.stringify({ carrier_code: 'sf', tracking_no: trackingNo }),
+  })
+  const shipBody = await j(ship)
+  check(
+    'POST /admin/orders/:id/ship 快递录单与发货同时成功',
+    ship.status === 200 && shipBody.order?.status === 'shipped' &&
+      shipBody.order?.shipment?.carrier_code === 'sf' && shipBody.order?.shipment?.carrier_name === '顺丰速运' &&
+      shipBody.order?.shipment?.tracking_no === trackingNo
+  )
+
+  const shipmentList = await j(await fetch(
+    `${BASE}/api/admin/shipments?keyword=${encodeURIComponent(trackingNo)}`,
+    { headers: adminAuth }
+  ))
+  check(
+    'GET /admin/shipments 按运单号搜索并关联订单',
+    shipmentList.total === 1 && shipmentList.shipments?.[0]?.order_no === order.order_no &&
+      shipmentList.shipments?.[0]?.receiver === '王五'
+  )
+  const shipmentId = shipBody.order?.shipment?.id
+  const shipmentDetail = await fetch(`${BASE}/api/admin/shipments/${shipmentId}`, { headers: adminAuth })
+  check('GET /admin/shipments/:id 快递详情 200', shipmentDetail.status === 200)
+
+  // 自包含环境强制无快递100凭证：只验证配置与关闭状态，不调用真实第三方
+  if (process.env.SMOKE_ORDER_TIMEOUT === '1') {
+    const integrationResponse = await fetch(`${BASE}/api/admin/shipping-integration`, { headers: adminAuth })
+    const integrationBody = await j(integrationResponse)
+    check(
+      '快递100默认关闭且不向前端返回 customer/key',
+      integrationResponse.status === 200 && integrationBody.integration?.provider === 'kuaidi100' &&
+        integrationBody.integration?.enabled === false && integrationBody.integration?.cache_seconds === 1800 &&
+        integrationBody.integration?.credentials_configured === false &&
+        !Object.hasOwn(integrationBody.integration ?? {}, 'customer') && !Object.hasOwn(integrationBody.integration ?? {}, 'key')
+    )
+
+    const invalidCache = await fetch(`${BASE}/api/admin/shipping-integration`, {
+      method: 'PUT', headers: adminAuth,
+      body: JSON.stringify({ enabled: false, cache_seconds: 1799 }),
+    })
+    check('快递100缓存低于 1800 秒返回 400', invalidCache.status === 400)
+
+    const enableWithoutCredentials = await fetch(`${BASE}/api/admin/shipping-integration`, {
+      method: 'PUT', headers: adminAuth,
+      body: JSON.stringify({ enabled: true, cache_seconds: 1800 }),
+    })
+    check('缺少环境变量凭证时禁止启用快递100', enableWithoutCredentials.status === 400)
+
+    const saveDisabledIntegration = await fetch(`${BASE}/api/admin/shipping-integration`, {
+      method: 'PUT', headers: adminAuth,
+      body: JSON.stringify({ enabled: false, cache_seconds: 3600 }),
+    })
+    const savedIntegration = await j(saveDisabledIntegration)
+    check(
+      '保存快递100非敏感配置',
+      saveDisabledIntegration.status === 200 && savedIntegration.integration?.enabled === false &&
+        savedIntegration.integration?.cache_seconds === 3600
+    )
+
+    const adminRefreshDisabled = await fetch(`${BASE}/api/admin/shipments/${shipmentId}/refresh`, {
+      method: 'POST', headers: adminAuth, body: JSON.stringify({}),
+    })
+    check('对接停用时管理端刷新轨迹返回 400', adminRefreshDisabled.status === 400)
+    const buyerRefreshDisabled = await fetch(`${BASE}/api/orders/${order.id}/shipment/refresh`, {
+      method: 'POST', headers: auth, body: JSON.stringify({}),
+    })
+    check('对接停用时买家刷新轨迹返回 400', buyerRefreshDisabled.status === 400)
+  }
+
+  const correctedTrackingNo = `YTO${Date.now()}${Math.floor(Math.random() * 1000)}`
+  const corrected = await fetch(`${BASE}/api/admin/shipments/${shipmentId}`, {
+    method: 'PUT', headers: adminAuth,
+    body: JSON.stringify({ carrier_code: 'yto', tracking_no: correctedTrackingNo }),
+  })
+  const correctedBody = await j(corrected)
+  check(
+    'PUT /admin/shipments/:id 修正公司与运单号',
+    corrected.status === 200 && correctedBody.shipment?.carrier_code === 'yto' &&
+      correctedBody.shipment?.carrier_name === '圆通速递' && correctedBody.shipment?.tracking_no === correctedTrackingNo &&
+      correctedBody.shipment?.order_id === order.id
+  )
+
+  const buyerOrder = await j(await fetch(`${BASE}/api/orders/${order.id}`, { headers: auth }))
+  check(
+    '买家订单详情同步显示修正后的快递信息',
+    buyerOrder.order?.shipment?.carrier_name === '圆通速递' && buyerOrder.order?.shipment?.tracking_no === correctedTrackingNo
+  )
 
   const confirm = await fetch(`${BASE}/api/orders/${order.id}/confirm`, { method: 'POST', headers: auth })
   check('POST /orders/:id/confirm 确认收货 200', confirm.status === 200 && (await j(confirm)).order?.status === 'completed')
   completedOrderNo = order.order_no
+  completedTrackingNo = correctedTrackingNo
 
   // 取消回补库存路径
   const p2 = await mkProduct('取消测试', 5, 2)
@@ -1151,6 +1386,30 @@ let uploadedUrl
     cancelAgain.status === 400 && p2AfterAgain.product?.stock === 2 &&
       cancelLogsAgain.filter((l) => l.reason === 'cancel' && l.ref === o2.order_no).length === 1
   )
+
+  // 相同公司与运单号不可复用；录单冲突时订单状态更新也必须回滚
+  const duplicateOrderRes = await fetch(`${BASE}/api/orders`, {
+    method: 'POST', headers: auth,
+    body: JSON.stringify({ source: { type: 'direct', product_id: p2.id, sku_id: p2Sku.id, quantity: 1 }, address_id: addr.address.id }),
+  })
+  const duplicateOrderBody = await j(duplicateOrderRes)
+  await fetch(`${BASE}/api/orders/${duplicateOrderBody.order.id}/pay`, { method: 'POST', headers: auth })
+  const duplicateShipment = await fetch(`${BASE}/api/admin/orders/${duplicateOrderBody.order.id}/ship`, {
+    method: 'POST', headers: adminAuth,
+    body: JSON.stringify({ carrier_code: 'yto', tracking_no: correctedTrackingNo }),
+  })
+  const duplicateOrderAfter = await j(await fetch(
+    `${BASE}/api/admin/orders/${duplicateOrderBody.order.id}`,
+    { headers: adminAuth }
+  ))
+  check(
+    '重复运单发货返回 400 且订单保持待发货',
+    duplicateShipment.status === 400 && duplicateOrderAfter.order?.status === 'paid' && duplicateOrderAfter.order?.shipment === null
+  )
+  const duplicateOrderCancel = await fetch(`${BASE}/api/admin/orders/${duplicateOrderBody.order.id}/cancel`, {
+    method: 'POST', headers: adminAuth, body: JSON.stringify({ reason: '重复运单回归清理' }),
+  })
+  check('重复运单回归订单可正常取消', duplicateOrderCancel.status === 200)
 
   const crossCreate = await fetch(`${BASE}/api/products`, {
     method: 'POST', headers: adminAuth,
@@ -1333,6 +1592,10 @@ let uploadedUrl
     filtered.status === 200 && fText.includes(completedOrderNo) && fText.includes('已完成')
   )
   check('订单 CSV 同样防御公式注入', fText.includes(`"'=尽快发货"`))
+  check(
+    '订单 CSV 包含快递公司与运单号',
+    fText.includes('快递公司') && fText.includes('运单号') && fText.includes('圆通速递') && fText.includes(completedTrackingNo)
+  )
 
   const noTokenClean = await fetch(`${BASE}/api/admin/uploads/cleanup`, { method: 'POST' })
   check('POST /admin/uploads/cleanup 无 token 401', noTokenClean.status === 401)

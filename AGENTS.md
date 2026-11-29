@@ -4,7 +4,7 @@
 
 WeShop 商城 monorepo（pnpm workspace）：
 
-- `apps/api` — Express 5 + MySQL，tsx 直跑 TypeScript，端口 7101；本地与生产均只使用 MySQL
+- `apps/api` — Express 5 + Prisma ORM + MySQL，tsx 直跑 TypeScript，端口 7101；本地与生产均只使用 MySQL
 - `apps/web` — React 19 + Vite 7 管理后台，dev 端口 7100（代理到 api）
 - `apps/miniprogram` — Taro 4.3 + React 18 微信小程序
 - `apps/server` — Ktor 演示服务
@@ -35,6 +35,7 @@ WeShop 商城 monorepo（pnpm workspace）：
 - 无分号风格（参照各包现有文件）
 - `apps/api` 用 TypeScript 7（tsgo）做类型检查；eslint 已关闭 TS 感知规则，**改 api 后必须跑 `pnpm --filter api typecheck`**
 - `apps/api/src/auth.ts` 的 `requireAdmin` 是泛型签名（保留 Express 5 路由参数推断），不要回退成普通 `RequestHandler` 常量写法
+- 数据模型统一定义在 `apps/api/prisma/schema.prisma`；修改后运行 `pnpm --filter api db:generate` 并提交新的 Prisma migration，不要恢复启动时手写建表 SQL
 
 ## 验收命令
 

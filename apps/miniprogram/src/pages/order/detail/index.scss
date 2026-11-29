@@ -63,6 +63,25 @@
     color: $primary;
   }
 
+  &__section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16rpx;
+    margin-bottom: 16rpx;
+  }
+
+  &__section-head &__section-title {
+    margin-bottom: 0;
+  }
+
+  &__track-refresh {
+    flex-shrink: 0;
+    padding: 4rpx 0 4rpx 16rpx;
+    font-size: 24rpx;
+    color: #2563eb;
+  }
+
   &__addr {
     display: flex;
     flex-direction: column;
@@ -175,6 +194,78 @@
     font-size: 24rpx;
     color: $primary;
     word-break: break-all;
+  }
+
+  &__copy {
+    flex-shrink: 0;
+    padding-left: 16rpx;
+    font-size: 24rpx;
+    color: #2563eb;
+  }
+
+  &__shipping-tip {
+    display: block;
+    margin-top: 16rpx;
+    font-size: 22rpx;
+    line-height: 1.5;
+    color: $muted;
+  }
+
+  &__track-error {
+    display: block;
+    margin-top: 16rpx;
+    font-size: 24rpx;
+    line-height: 1.5;
+    color: $danger;
+  }
+
+  &__tracks {
+    margin-top: 24rpx;
+    padding-top: 8rpx;
+    border-top: 1rpx solid $border;
+  }
+
+  &__track {
+    display: flex;
+    gap: 16rpx;
+    padding: 16rpx 0;
+  }
+
+  &__track-dot {
+    flex-shrink: 0;
+    width: 14rpx;
+    height: 14rpx;
+    margin-top: 10rpx;
+    border-radius: 50%;
+    background: $muted;
+  }
+
+  &__track.is-latest &__track-dot {
+    background: #2563eb;
+  }
+
+  &__track-main {
+    flex: 1;
+    min-width: 0;
+  }
+
+  &__track-time,
+  &__track-context,
+  &__track-location {
+    display: block;
+    line-height: 1.6;
+  }
+
+  &__track-time,
+  &__track-location {
+    font-size: 22rpx;
+    color: $muted;
+  }
+
+  &__track-context {
+    margin: 4rpx 0;
+    font-size: 26rpx;
+    color: $primary;
   }
 
   &__footer {

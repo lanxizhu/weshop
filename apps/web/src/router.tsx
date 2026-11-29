@@ -90,10 +90,28 @@ const ordersRoute = createRoute({
   component: lazyRouteComponent(() => import('@/pages/Orders')),
 })
 
+const shipmentsRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: '/shipments',
+  component: lazyRouteComponent(() => import('@/pages/Shipments')),
+})
+
+const shippingIntegrationRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: '/shipping-integration',
+  component: lazyRouteComponent(() => import('@/pages/ShippingIntegration')),
+})
+
 const dashboardRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/dashboard',
   component: lazyRouteComponent(() => import('@/pages/Dashboard')),
+})
+
+const adminUsersRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: '/admin-users',
+  component: lazyRouteComponent(() => import('@/pages/AdminUsers')),
 })
 
 const settingsRoute = createRoute({
@@ -121,7 +139,10 @@ const routeTree = rootRoute.addChildren([
     categoriesRoute,
     usersRoute,
     ordersRoute,
+    shipmentsRoute,
+    shippingIntegrationRoute,
     dashboardRoute,
+    adminUsersRoute,
     settingsRoute,
     changePasswordRoute,
     notFoundRoute,

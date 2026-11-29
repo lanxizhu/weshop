@@ -1,4 +1,7 @@
 import path from 'node:path'
+import { loadRootEnv } from './env.js'
+
+loadRootEnv()
 
 /** 包根目录（apps/api） */
 const pkgRoot = path.resolve(import.meta.dirname, '..')
@@ -43,6 +46,10 @@ export const ORDER_SWEEP_INTERVAL_SECONDS = positiveSeconds(process.env.API_ORDE
 /** 微信小程序登录凭证：未配置时 /api/auth/login 走 Mock 模式（openid = dev_<code>） */
 export const WX_APPID = process.env.WX_APPID ?? ''
 export const WX_SECRET = process.env.WX_SECRET ?? ''
+
+/** 快递100实时查询凭证：可选对接，密钥仅由环境变量注入且不会通过 API 返回 */
+export const KUAIDI100_CUSTOMER = (process.env.KUAIDI100_CUSTOMER ?? '').trim()
+export const KUAIDI100_KEY = (process.env.KUAIDI100_KEY ?? '').trim()
 
 /** 开发环境默认值：仅供本地开发，生产环境沿用会在下方 fail-fast 检查中拒绝启动 */
 const DEV_TOKEN_SECRET = 'weshop-dev-secret'

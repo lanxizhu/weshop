@@ -1,10 +1,15 @@
 import type {
   Address,
   Admin,
+  AdminCreateInput,
   AdminLoginResult,
   AdminOrder,
   AdminOrderListParams,
   AdminOrderListResult,
+  AdminShipment,
+  AdminShipmentListParams,
+  AdminShipmentListResult,
+  AdminStatus,
   Category,
   CategoryInput,
   DashboardStats,
@@ -14,6 +19,9 @@ import type {
   ProductListParams,
   ProductListResult,
   ProductStats,
+  ShipmentInput,
+  ShippingIntegration,
+  ShippingIntegrationInput,
   StockLog,
   SystemSettings,
   SystemSettingsInput,
@@ -256,6 +264,31 @@ export async function changeAdminPassword(oldPassword: string, newPassword: stri
 /** 当前登录管理员 */
 export function fetchAdminMe() {
   return request<{ admin: Admin }>('/admin/auth/me')
+}
+
+/** 后台账号列表（仅主管理员） */
+export function fetchAdminUsers() {
+  return request<{ admins: Admin[], total: number }>('/admin/users')
+}
+
+export function createAdminUser(input: AdminCreateInput) {
+  return request<{ admin: Admin }>('/admin/users', { method: 'POST', data: input })
+}
+
+/** 重置当前主账号密码时，服务端会返回新令牌以维持当前会话 */
+export function resetAdminUserPassword(id: number, password: string) {
+  return request<{ admin: Admin, token?: string }>(`/admin/users/${id}/password`, {
+    method: 'PUT',
+    data: { password },
+  })
+}
+
+export function setAdminUserStatus(id: number, status: AdminStatus) {
+  return request<{ admin: Admin }>(`/admin/users/${id}/status`, { method: 'PATCH', data: { status } })
+}
+
+export function deleteAdminUser(id: number) {
+  return request<{ deleted: boolean }>(`/admin/users/${id}`, { method: 'DELETE' })
 }
 
 // ---------- 系统设置 ----------
@@ -507,9 +540,9 @@ export function fetchAdminOrder(id: number) {
   return request<{ order: AdminOrder }>(`/admin/orders/${id}`)
 }
 
-/** 发货（paid → shipped） */
-export function shipOrder(id: number) {
-  return request<{ order: AdminOrder }>(`/admin/orders/${id}/ship`, { method: 'POST' })
+/** 发货并录入唯一包裹（paid → shipped） */
+export function shipOrder(id: number, input: ShipmentInput) {
+  return request<{ order: AdminOrder }>(`/admin/orders/${id}/ship`, { method: 'POST', data: input })
 }
 
 /** 商家取消订单（pending/paid → cancelled，回补库存） */
@@ -517,6 +550,47 @@ export function cancelAdminOrder(id: number, reason?: string) {
   return request<{ order: AdminOrder }>(`/admin/orders/${id}/cancel`, {
     method: 'POST',
     data: reason ? { reason } : {},
+  })
+}
+
+// ---------- 快递（管理端） ----------
+
+export function fetchAdminShipments(params: AdminShipmentListParams) {
+  const q = new URLSearchParams()
+  if (params.keyword)
+    q.set('keyword', params.keyword)
+  if (params.page)
+    q.set('page', String(params.page))
+  if (params.pageSize)
+    q.set('pageSize', String(params.pageSize))
+  return request<AdminShipmentListResult>(`/admin/shipments?${q.toString()}`)
+}
+
+export function fetchAdminShipment(id: number) {
+  return request<{ shipment: AdminShipment }>(`/admin/shipments/${id}`)
+}
+
+export function updateAdminShipment(id: number, input: ShipmentInput) {
+  return request<{ shipment: AdminShipment }>(`/admin/shipments/${id}`, { method: 'PUT', data: input })
+}
+
+export function refreshAdminShipment(id: number) {
+  return request<{ shipment: AdminShipment, refreshed: boolean }>(`/admin/shipments/${id}/refresh`, {
+    method: 'POST',
+    data: {},
+  })
+}
+
+// ---------- 快递对接（管理端，密钥只读配置状态） ----------
+
+export function fetchShippingIntegration() {
+  return request<{ integration: ShippingIntegration }>('/admin/shipping-integration')
+}
+
+export function updateShippingIntegration(input: ShippingIntegrationInput) {
+  return request<{ integration: ShippingIntegration }>('/admin/shipping-integration', {
+    method: 'PUT',
+    data: input,
   })
 }
 

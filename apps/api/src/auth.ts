@@ -91,19 +91,35 @@ const requireAdminImpl: RequestHandler = async (req, res, next) => {
     res.status(401).json({ errors: ['请先登录'] })
     return
   }
+  if (admin.status === 'disabled') {
+    res.status(403).json({ errors: ['账号已被禁用，请联系主管理员'] })
+    return
+  }
   res.locals.adminId = aid
+  res.locals.isSuperAdmin = admin.is_super_admin
   next()
 }
 
 /** 管理员鉴权中间件：仅接受 role='admin' 且令牌版本未被吊销的令牌，通过后把管理员 id 写入 res.locals.adminId */
 export const requireAdmin = requireAdminImpl as GuardMiddleware
 
+const requireSuperAdminImpl: RequestHandler = (_req, res, next) => {
+  if (res.locals.isSuperAdmin !== true) {
+    res.status(403).json({ errors: ['仅 admin 主账号可管理后台用户'] })
+    return
+  }
+  next()
+}
+
+/** 主管理员鉴权：必须在 requireAdmin 之后使用，权限来自数据库而非客户端用户名 */
+export const requireSuperAdmin = requireSuperAdminImpl as GuardMiddleware
+
 /** 可选管理员身份：有效管理员令牌可查看管理端数据；匿名、用户令牌或无效令牌仍按公开访问处理 */
 export const optionalAdmin: RequestHandler = async (req, res, next) => {
   const payload = extractPayload(req)
   const aid = payload?.role === 'admin' ? payload.aid : undefined
   const admin = typeof aid === 'number' ? await getAdminAuthById(aid) : undefined
-  if (typeof aid === 'number' && admin && payload?.tv === admin.token_version) {
+  if (typeof aid === 'number' && admin && admin.status !== 'disabled' && payload?.tv === admin.token_version) {
     res.locals.adminId = aid
   }
   next()
@@ -114,6 +130,10 @@ export const requireAnyAuth: RequestHandler = async (req, res, next) => {
   const payload = extractPayload(req)
   const admin = payload?.role === 'admin' && typeof payload.aid === 'number' ? await getAdminAuthById(payload.aid) : undefined
   if (admin && payload?.tv === admin.token_version) {
+    if (admin.status === 'disabled') {
+      res.status(403).json({ errors: ['账号已被禁用，请联系主管理员'] })
+      return
+    }
     res.locals.adminId = payload!.aid
     next()
     return

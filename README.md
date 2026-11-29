@@ -1,13 +1,13 @@
 # weshop
 
-电商示例项目：React 管理后台 + 微信小程序 C 端 + Express/MySQL API，pnpm monorepo 组织。
+电商示例项目：React 管理后台 + 微信小程序 C 端 + Express/Prisma/MySQL API，pnpm monorepo 组织。
 
 ## 目录结构
 
 | 路径 | 说明 |
 | --- | --- |
 | `apps/web` | 管理后台（React 19 + TanStack Router + Vite 7 + Tailwind + shadcn 风格组件），dev 端口 7100，`/api`、`/uploads` 代理到 7101 |
-| `apps/api` | 后端 API（Express 5 + tsx 直跑 TS，MySQL 持久化），默认端口 7101 |
+| `apps/api` | 后端 API（Express 5 + tsx 直跑 TS，Prisma ORM 访问 MySQL），默认端口 7101 |
 | `apps/miniprogram` | 微信小程序 C 端（Taro 4.3 + React 18），产物为微信小程序 |
 | `apps/server` | Kotlin Ktor 演示服务（仅 `/health`），docker compose `--profile ktor` 才启动 |
 | `packages/shared` | 前后端共享 TS 类型包（`@weshop/shared`，纯源码 workspace 包，无构建） |
@@ -41,11 +41,11 @@ API_MYSQL_PASSWORD='替换为数据库密码' \
 pnpm dev
 ```
 
-`pnpm seed` 可选，用于显式写入演示数据；API 启动只会幂等初始化 MySQL 表结构，不会自动写入商品。生产环境请跳过种子命令。
+`pnpm seed` 可选，用于显式写入演示数据；API 启动前会通过 Prisma 应用 MySQL 表结构迁移，不会自动写入商品。生产环境请跳过种子命令。
 打开 <http://localhost:7100> 即是管理后台，默认管理员账号 `admin` / `admin123`（生产必改，见文末）。
 也可以单独启动：`pnpm dev:api`、`pnpm dev:web`。
 
-根目录 `.env` 由 Docker Compose 自动读取；直接执行 `pnpm dev` / `pnpm seed` 时应像上面一样通过 shell 环境变量传参。本地和生产均只使用 MySQL，不再读取 `apps/api/server/data.db`。
+根目录 `.env` 由 Docker Compose、Prisma CLI 和本地 API/种子脚本统一读取；本地通过 `apps/api/src/env.ts` 使用 Node 24 的 `process.loadEnvFile()` 显式加载。已存在的 shell / CI 环境变量优先于 `.env`，也可用上面的命令按次覆盖。本地和生产均只使用 MySQL，不再读取 `apps/api/server/data.db`。
 
 小程序端：
 
@@ -72,6 +72,7 @@ pnpm dev:mp     # taro build --type weapp --watch
 | `API_TOKEN_SECRET` | 登录令牌签名密钥，**生产必改** |
 | `API_ADMIN_USERNAME` / `API_ADMIN_PASSWORD` | 初始管理员账号，仅在首次启动（admins 表为空）时写入，**生产必改** |
 | `WX_APPID` / `WX_SECRET` | 微信小程序登录凭证；不配置则登录走 Mock 模式 |
+| `KUAIDI100_CUSTOMER` / `KUAIDI100_KEY` | 可选快递100实时轨迹凭证；只由服务端读取，后台“快递对接”页启用后生效 |
 | `API_TRUST_PROXY` | Express 信任的反向代理层数或地址，默认 `1`；API 直连且不经过代理时设为 `0` |
 | `API_ORDER_TIMEOUT_SECONDS` | 待支付订单自动关闭时限，默认 `900` 秒 |
 | `API_ORDER_SWEEP_INTERVAL_SECONDS` | 超时订单扫描周期，默认 `30` 秒 |
@@ -81,12 +82,28 @@ pnpm dev:mp     # taro build --type weapp --watch
 | `VITE_API_PROXY_TARGET` | Vite 开发服务器 `/api`、`/uploads` 代理目标，默认 `http://localhost:7101` |
 
 `VITE_` 变量会进入客户端构建，不能存放密钥。
-登录、创建订单和上传接口按客户端 IP 做进程内固定窗口限流，超限返回 429 与 `Retry-After`；多实例部署时应改用共享限流存储。
+登录、创建订单、上传和轨迹刷新接口按客户端 IP 做进程内固定窗口限流，超限返回 429 与 `Retry-After`；多实例部署时应改用共享限流存储。
 待支付订单超时后由 API 自动取消并回补库存；上传图片同时校验声明 MIME 与实际文件头，伪造或损坏内容会被拒绝并删除。
+快递100轨迹按单号缓存，严格遵循官方至少 30 分钟的查询间隔；仅管理员或买家主动刷新时调用，不做后台轮询。修正运单会清空旧轨迹，真实账号权限与配额仍需使用有效运单独联调。
 API 日志按大小轮转并限制保留文件数；请求日志保留查询参数名但隐藏参数值，避免收货人等敏感信息进入日志。
 
 **重要**：docker compose 中 `API_TOKEN_SECRET` / `API_ADMIN_PASSWORD` / MySQL 密码均无兜底默认值，必须显式配置，否则容器无法启动。
 生产部署时，API 在 `NODE_ENV=production` 下会对空 MySQL 密码、默认密钥、默认管理员密码或空微信凭证 fail-fast 拒绝启动。
+
+## Prisma 数据层
+
+- `apps/api/prisma/schema.prisma` 定义 13 张表、字段映射、关系与索引；生成的 Client 位于 `apps/api/src/generated`，不提交 Git。
+- `pnpm --filter api db:generate` 重新生成 Client；`pnpm install` 也会自动生成。Prisma 7 不自动读取 `.env`，因此 `prisma.config.ts` 与 API 配置入口都显式调用同一个根目录环境加载器。
+- `pnpm --filter api db:migrate` 执行 `prisma migrate deploy`，`dev`、`start` 和 `seed` 命令已自动调用。
+- 从 Prisma 改造前的旧版 WeShop 数据库首次升级时，备份后执行一次基线标记，再正常启动：
+
+  ```bash
+  pnpm --filter api exec prisma migrate resolve --applied 20261125000000_init
+  pnpm --filter api db:migrate
+  ```
+
+  该基线命令只用于已有完整旧表结构的数据库，**不要对空库执行**。
+- 业务查询使用 Prisma Client；复杂统计聚合使用参数化 `$queryRaw`。运行代码不再依赖 `mysql2`，它仅供集成测试创建、清理临时数据库和安装回滚测试触发器。
 
 ## 测试与检查
 
@@ -111,4 +128,6 @@ CI（`.github/workflows/ci.yml`）在 push 到 main 与 PR 时依次执行：生
 
 ## 默认管理员与安全提醒
 
-初始管理员 `admin` / `admin123` 的默认值在 `apps/api/src/config.ts`（`API_ADMIN_USERNAME` / `API_ADMIN_PASSWORD`），仅在 admins 表为空时创建。生产环境务必通过环境变量覆盖默认口令；已初始化的库改环境变量不会更新已有账号，需先删除对应 admins 记录再重启以新值重建。
+初始管理员 `admin` / `admin123` 的默认值在 `apps/api/src/config.ts`（`API_ADMIN_USERNAME` / `API_ADMIN_PASSWORD`），仅在 admins 表为空时创建，并自动获得主管理员权限。生产环境务必通过环境变量覆盖默认口令；已初始化的库修改环境变量不会更新已有账号，请登录主账号后及时修改密码。
+
+主管理员可在「系统设置 → 后台用户」新增普通后台账号、重置密码、启禁用或删除账号。该菜单和 `/api/admin/users/**` 接口都仅对主管理员开放；普通后台账号可使用其他管理功能，但不能查看或管理后台登录账号。主管理员自身不可禁用或删除。

@@ -29,6 +29,21 @@ const apiEnv = {
   API_MYSQL_DATABASE: testDatabase,
   API_ORDER_TIMEOUT_SECONDS: '2',
   API_ORDER_SWEEP_INTERVAL_SECONDS: '1',
+  // 对接配置回归固定使用无凭证状态，绝不误调真实快递100账号
+  KUAIDI100_CUSTOMER: '',
+  KUAIDI100_KEY: '',
+}
+
+const migrated = spawnSync(process.execPath, [apiRequire.resolve('prisma/build/index.js'), 'migrate', 'deploy'], {
+  cwd: path.join(repoRoot, 'apps/api'),
+  env: apiEnv,
+  encoding: 'utf8',
+})
+if (migrated.error || migrated.status !== 0) {
+  await mysqlAdmin.query(`DROP DATABASE IF EXISTS \`${testDatabase}\``)
+  await mysqlAdmin.end()
+  rmSync(dataDir, { recursive: true, force: true })
+  throw new Error(`Prisma 迁移执行失败：${migrated.error?.message ?? ''}\n${migrated.stdout ?? ''}${migrated.stderr ?? ''}`)
 }
 
 // 直接启动实际 Node/tsx 进程，清理时不会留下 pnpm 孙进程占用下一次测试端口
@@ -121,6 +136,19 @@ async function verifyStockAdjustRollback() {
   if (created.status !== 201) throw new Error(`库存回滚测试商品创建失败：${created.status}`)
 
   await mysqlAdmin.query(`USE \`${testDatabase}\``)
+  const [timestampRows] = await mysqlAdmin.query(
+    `SELECT DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') AS created_at FROM products WHERE id=?`,
+    [product.id],
+  )
+  const createdAt = timestampRows[0]?.created_at
+  // 把 MySQL DATETIME 字面量按本地时间解析；Prisma 若写入 UTC，会始终差出当前时区偏移
+  const localCreatedTimestamp = createdAt
+    ? new Date(`${createdAt.slice(0, 10)}T${createdAt.slice(11, 19)}`).getTime()
+    : Number.NaN
+  if (Math.abs(Date.now() - localCreatedTimestamp) > 10_000) {
+    throw new Error(`Prisma 创建时间未使用数据库本地时间：${createdAt}`)
+  }
+  console.log('[test-api] Prisma 创建记录使用数据库本地时间')
   await mysqlAdmin.query(`CREATE TRIGGER fail_adjust_stock_log BEFORE INSERT ON stock_logs
     FOR EACH ROW
     BEGIN

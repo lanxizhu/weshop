@@ -21,7 +21,10 @@ coverage/
 # 编译与本地部署缓存
 .swc/
 .serverless/
+apps/api/src/generated/
 
 # 编辑器与本地覆盖配置
 .idea/
 *.local
+
+**/skills/*

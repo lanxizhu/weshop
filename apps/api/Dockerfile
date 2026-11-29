@@ -16,6 +16,9 @@ COPY pnpm-workspace.yaml pnpm-lock.yaml package.json .npmrc ./
 COPY packages/shared/package.json packages/shared/package.json
 COPY packages/eslint-config/package.json packages/eslint-config/package.json
 COPY apps/api/package.json apps/api/package.json
+COPY apps/api/prisma.config.ts apps/api/prisma.config.ts
+COPY apps/api/prisma apps/api/prisma
+COPY apps/api/src/env.ts apps/api/src/env.ts
 
 # deploy 重新生成仅含生产依赖的独立 lockfile，避免虚拟存储带入全部开发包
 RUN pnpm install --frozen-lockfile --filter api...
@@ -23,7 +26,10 @@ RUN pnpm install --frozen-lockfile --filter api...
 # workspace 共享包为纯 TS 源码，deploy 前一并拷贝
 COPY packages/shared packages/shared
 COPY apps/api apps/api
-RUN pnpm deploy --filter api --prod /prod/api
+# Client 已在构建阶段生成；部署目录脱离 monorepo，跳过重复 postinstall 对根配置的依赖
+# Prisma CLI 的迁移引擎则在构建阶段以 root 显式准备，运行阶段只读依赖目录
+RUN pnpm deploy --filter api --prod --ignore-scripts /prod/api \
+  && node /prod/api/node_modules/.pnpm/@prisma+engines@7.10.1/node_modules/@prisma/engines/scripts/postinstall.js
 
 FROM base AS runtime
 WORKDIR /app
@@ -41,4 +47,4 @@ VOLUME ["/data"]
 EXPOSE 7101
 
 USER node
-CMD ["pnpm", "start"]
+CMD ["sh", "-c", "node ./node_modules/prisma/build/index.js migrate deploy && node ./node_modules/tsx/dist/cli.mjs src/index.ts"]

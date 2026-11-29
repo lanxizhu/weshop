@@ -1,28 +1,36 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { UPLOAD_DIR } from '../config.js'
-import { db } from '../db.js'
+import { getDb } from '../db.js'
 import { logger } from '../logger.js'
 
 const IO_BATCH_SIZE = 16
+const localUpload = { startsWith: '/uploads/' }
 
 async function getUploadReferences(): Promise<Set<string>> {
-  const rows = await db.prepare(
-    `SELECT url FROM product_images WHERE url LIKE '/uploads/%'
-     UNION ALL
-     SELECT image AS url FROM product_skus WHERE image LIKE '/uploads/%'
-     UNION ALL
-     SELECT avatar_url AS url FROM users WHERE avatar_url LIKE '/uploads/%'
-     UNION ALL
-     SELECT product_image AS url FROM order_items WHERE product_image LIKE '/uploads/%'
-     UNION ALL
-     SELECT value AS url FROM system_settings
-     WHERE \`key\` IN ('site_logo_url', 'site_favicon_url') AND value LIKE '/uploads/%'
-     UNION ALL
-     SELECT value AS url FROM system_setting_defaults
-     WHERE \`key\` IN ('site_logo_url', 'site_favicon_url') AND value LIKE '/uploads/%'`
-  ).all<{ url: string }>()
-  return new Set(rows.map(row => row.url))
+  const [images, skus, users, orderItems, settings, defaults] = await Promise.all([
+    getDb().productImage.findMany({ where: { url: localUpload }, select: { url: true } }),
+    getDb().productSku.findMany({ where: { image: localUpload }, select: { image: true } }),
+    getDb().user.findMany({ where: { avatar_url: localUpload }, select: { avatar_url: true } }),
+    getDb().orderItem.findMany({ where: { product_image: localUpload }, select: { product_image: true } }),
+    getDb().systemSetting.findMany({
+      where: { key: { in: ['site_logo_url', 'site_favicon_url'] }, value: localUpload },
+      select: { value: true },
+    }),
+    getDb().systemSettingDefault.findMany({
+      where: { key: { in: ['site_logo_url', 'site_favicon_url'] }, value: localUpload },
+      select: { value: true },
+    }),
+  ])
+  const urls = [
+    ...images.map((row) => row.url),
+    ...skus.map((row) => row.image),
+    ...users.map((row) => row.avatar_url),
+    ...orderItems.map((row) => row.product_image),
+    ...settings.map((row) => row.value),
+    ...defaults.map((row) => row.value),
+  ]
+  return new Set(urls)
 }
 
 /** 把 /uploads/xxx 解析为绝对路径；越出 UPLOAD_DIR 时返回 null（防路径穿越） */

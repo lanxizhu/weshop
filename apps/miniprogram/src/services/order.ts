@@ -31,6 +31,11 @@ export function cancelOrder(id: number, reason?: string): Promise<{ order: Order
   return request<{ order: Order }>(`/orders/${id}/cancel`, { method: 'POST', data: reason ? { reason } : {} })
 }
 
+/** 主动刷新本人订单的快递100真实轨迹；缓存期内直接返回已保存节点 */
+export function refreshOrderShipment(id: number): Promise<{ order: Order, refreshed: boolean }> {
+  return request<{ order: Order, refreshed: boolean }>(`/orders/${id}/shipment/refresh`, { method: 'POST', data: {} })
+}
+
 /** 确认收货：shipped → completed */
 export function confirmOrder(id: number): Promise<{ order: Order }> {
   return request<{ order: Order }>(`/orders/${id}/confirm`, { method: 'POST', data: {} })

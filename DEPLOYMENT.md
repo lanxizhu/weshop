@@ -9,7 +9,7 @@
 | 组件 | 镜像/运行方式 | 默认端口 | 部署说明 |
 | --- | --- | --- | --- |
 | `web` | React/Vite 构建静态文件，Nginx 提供访问 | 宿主机 `8080` → 容器 `80` | 管理后台，同时反代 `/api`、`/uploads` |
-| `api` | Node.js 24 + Express 5 + `tsx` | 容器 `7101` | 不对宿主机公开端口，仅供 Compose 内网访问 |
+| `api` | Node.js 24 + Express 5 + Prisma ORM + `tsx` | 容器 `7101` | 不对宿主机公开端口，仅供 Compose 内网访问；启动时执行 Prisma 迁移 |
 | `mysql` | MySQL 8.4 | 容器 `3306` | 仅供 Compose 内网访问，持久化到命名卷 `mysql-data` |
 | 上传文件 | API 容器内的 `/data/uploads` | 无 | 持久化到命名卷 `api-data` |
 | `server` | Kotlin Ktor 演示服务 | 宿主机 `8081` → 容器 `8080` | 仅 `--profile ktor` 启用，不属于默认部署链路 |
@@ -111,11 +111,13 @@ API_LOG_MAX_FILES=5
 - `.env` 已被 Git 忽略，不要提交、转发或在日志中打印其中的密钥。
 - 当前 `.dockerignore` 尚未排除 `.env`。使用远程 Docker Builder 前应先补充忽略规则，避免将密钥发送到远端构建服务；现有 Dockerfile 不会把根 `.env` 复制进镜像。
 - API 镜像设置了 `NODE_ENV=production`。非 MySQL、空 MySQL 密码、默认签名密钥、默认管理员密码或空微信凭证都会使 API 拒绝启动。
-- MySQL 表结构会自动幂等初始化；升级前仍须分别备份数据库与上传文件，并先在测试环境验证迁移。
+- API 启动时通过 `prisma migrate deploy` 应用 `apps/api/prisma/migrations` 中的表结构迁移；升级前仍须分别备份数据库与上传文件，并先在测试环境验证迁移。
+- 从 Prisma 改造前的旧版 WeShop 数据库首次升级时，需先备份，再在应用目录执行一次 `pnpm --filter api exec prisma migrate resolve --applied 20261125000000_init` 建立迁移基线，然后正常启动。**空库不要执行该命令**，空库由首次启动自动建表。
 - 管理员账号只在 `admins` 表为空时初始化。已有数据库后再修改 `API_ADMIN_USERNAME` 或 `API_ADMIN_PASSWORD`，**不会修改已存在的管理员**。
 - 首次登录后台后应立即通过“修改密码”功能更换初始密码。
 - 生产环境不要执行 `pnpm seed`，该命令用于写入演示数据。
 - 默认同源部署无需修改 `VITE_API_BASE_URL`，Web 会使用 `/api`，由 Web 容器 Nginx 转发。
+- 如需真实快递轨迹，在 `.env` 另行追加 `KUAIDI100_CUSTOMER=<快递100授权码>` 和 `KUAIDI100_KEY=<快递100 API Key>`，重启 API 后在后台“快递对接”页启用。未启用对接时无需配置；密钥只通过环境变量注入，不要写入数据库、小程序或 Web 的 `VITE_*` 变量。
 
 ### 3.3 校验配置并构建启动
 
@@ -253,7 +255,7 @@ docker compose ps
 curl --fail http://127.0.0.1:8080/api/healthy
 ```
 
-发布后进行第 3.4 节的业务验收。数据库结构和索引会在 API 启动时执行幂等初始化/轻量迁移，因此升级前备份不可省略。
+发布后进行第 3.4 节的业务验收。API 启动时通过 Prisma migrate deploy 应用数据库迁移，因此升级前备份不可省略；从 Prisma 改造前的旧版首次升级时，先按第 3.2 节完成一次性迁移基线标记。
 
 ### 5.2 回滚
 

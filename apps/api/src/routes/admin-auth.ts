@@ -19,6 +19,9 @@ adminAuthRouter.post('/login', async (req, res) => {
   if (!admin || !(await verifyPassword(password, admin.password_hash))) {
     return res.status(401).json({ errors: ['用户名或密码错误'] })
   }
+  if (admin.status === 'disabled') {
+    return res.status(403).json({ errors: ['账号已被禁用，请联系主管理员'] })
+  }
   const payload: AdminLoginResult = {
     token: await signAdminToken(admin.id),
     admin: (await getAdminById(admin.id))!,

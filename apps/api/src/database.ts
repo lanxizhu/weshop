@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { createPool } from 'mysql2/promise'
-import type { Pool, PoolConnection, QueryResult, ResultSetHeader, RowDataPacket } from 'mysql2/promise'
+import { PrismaMariaDb } from '@prisma/adapter-mariadb'
+import { Prisma, PrismaClient } from './generated/prisma/client.js'
 import {
   MYSQL_CONNECTION_LIMIT,
   MYSQL_DATABASE,
@@ -10,25 +10,15 @@ import {
   MYSQL_USER,
 } from './config.js'
 
-export type SqlParam = string | number | bigint | null
+export type EntityId = number | string | bigint
+export type DatabaseClient = PrismaClient | Prisma.TransactionClient
 
-export interface RunResult {
-  changes: number
-  lastInsertRowid: number
-}
-
-export interface SqlStatement {
-  get<T = unknown>(...params: SqlParam[]): Promise<T | undefined>
-  all<T = unknown>(...params: SqlParam[]): Promise<T[]>
-  run(...params: SqlParam[]): Promise<RunResult>
-}
-
-export interface DatabaseAdapter {
-  prepare(sql: string): SqlStatement
-  exec(sql: string): Promise<void>
-  transaction<T>(fn: () => Promise<T>): Promise<T>
-  close(): Promise<void>
-}
+export type ApiValue<T> = T extends bigint ? number
+  : T extends Date ? string
+  : T extends Prisma.Decimal ? number
+  : T extends Array<infer Item> ? ApiValue<Item>[]
+  : T extends object ? { [Key in keyof T]: ApiValue<T[Key]> }
+  : T
 
 function localUtcOffset(): string {
   const minutes = -new Date().getTimezoneOffset()
@@ -37,115 +27,68 @@ function localUtcOffset(): string {
   return `${sign}${String(Math.floor(absolute / 60)).padStart(2, '0')}:${String(absolute % 60).padStart(2, '0')}`
 }
 
-function normalizeParam(value: SqlParam): string | number | null {
-  if (typeof value !== 'bigint') return value
-  return value <= BigInt(Number.MAX_SAFE_INTEGER) && value >= BigInt(Number.MIN_SAFE_INTEGER)
-    ? Number(value)
-    : value.toString()
+const adapter = new PrismaMariaDb({
+  host: MYSQL_HOST,
+  port: MYSQL_PORT,
+  database: MYSQL_DATABASE,
+  user: MYSQL_USER,
+  password: MYSQL_PASSWORD,
+  connectionLimit: MYSQL_CONNECTION_LIMIT,
+  charset: 'utf8mb4',
+  initSql: `SET SESSION time_zone = '${localUtcOffset()}'`,
+}, { database: MYSQL_DATABASE })
+
+export const prisma = new PrismaClient({ adapter })
+const transactionContext = new AsyncLocalStorage<Prisma.TransactionClient>()
+
+export function getDb(): DatabaseClient {
+  return transactionContext.getStore() ?? prisma
 }
 
-class MysqlStatement implements SqlStatement {
-  constructor(
-    private readonly adapter: MysqlAdapter,
-    private readonly sql: string,
-  ) {}
-
-  async get<T = unknown>(...params: SqlParam[]): Promise<T | undefined> {
-    const rows = await this.adapter.query(this.sql, params) as RowDataPacket[]
-    return rows[0] as T | undefined
-  }
-
-  async all<T = unknown>(...params: SqlParam[]): Promise<T[]> {
-    return await this.adapter.query(this.sql, params) as T[]
-  }
-
-  async run(...params: SqlParam[]): Promise<RunResult> {
-    const result = await this.adapter.query(this.sql, params) as ResultSetHeader
-    return { changes: Number(result.affectedRows), lastInsertRowid: Number(result.insertId) }
-  }
+export function entityId(value: EntityId): bigint {
+  const id = Number(value)
+  return Number.isSafeInteger(id) && id > 0 ? BigInt(id) : 0n
 }
 
-class MysqlAdapter implements DatabaseAdapter {
-  private readonly transactionContext = new AsyncLocalStorage<PoolConnection>()
-  private readonly initializedConnections = new WeakSet<PoolConnection>()
-  private readonly pool: Pool = createPool({
-    host: MYSQL_HOST,
-    port: MYSQL_PORT,
-    database: MYSQL_DATABASE,
-    user: MYSQL_USER,
-    password: MYSQL_PASSWORD,
-    connectionLimit: MYSQL_CONNECTION_LIMIT,
-    waitForConnections: true,
-    enableKeepAlive: true,
-    charset: 'utf8mb4',
-    dateStrings: true,
-    decimalNumbers: true,
-    supportBigNumbers: true,
-    bigNumberStrings: false,
-  })
-
-  prepare(sql: string): SqlStatement {
-    return new MysqlStatement(this, sql)
-  }
-
-  private async initializeConnection(connection: PoolConnection): Promise<void> {
-    if (this.initializedConnections.has(connection)) return
-    await connection.query('SET SESSION time_zone = ?', [localUtcOffset()])
-    this.initializedConnections.add(connection)
-  }
-
-  async query(sql: string, params: SqlParam[] = []): Promise<QueryResult> {
-    const transactionConnection = this.transactionContext.getStore()
-    if (transactionConnection) {
-      const [result] = await transactionConnection.query(sql, params.map(normalizeParam))
-      return result
-    }
-    const connection = await this.pool.getConnection()
-    try {
-      await this.initializeConnection(connection)
-      const [result] = await connection.query(sql, params.map(normalizeParam))
-      return result
-    }
-    finally {
-      connection.release()
-    }
-  }
-
-  async exec(sql: string): Promise<void> {
-    await this.query(sql)
-  }
-
-  async transaction<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.transactionContext.getStore()) return fn()
-    const connection = await this.pool.getConnection()
-    try {
-      await this.initializeConnection(connection)
-      await connection.beginTransaction()
-      try {
-        const result = await this.transactionContext.run(connection, fn)
-        await connection.commit()
-        return result
-      }
-      catch (error) {
-        try {
-          await connection.rollback()
-        }
-        catch (rollbackError) {
-          throw new AggregateError([error, rollbackError], 'MySQL 事务回滚失败')
-        }
-        throw error
-      }
-    }
-    finally {
-      connection.release()
-    }
-  }
-
-  async close(): Promise<void> {
-    await this.pool.end()
-  }
+/** Prisma 的 MySQL 适配器按 UTC 字面量读写 DATETIME，这里保留旧接口的本地时间字符串 */
+export function databaseNow(): Date {
+  const now = new Date()
+  return new Date(Date.UTC(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    now.getHours(),
+    now.getMinutes(),
+    now.getSeconds(),
+    now.getMilliseconds(),
+  ))
 }
 
-export function createDatabaseAdapter(): DatabaseAdapter {
-  return new MysqlAdapter()
+function formatDateTime(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`
+}
+
+function serialize(value: unknown): unknown {
+  if (typeof value === 'bigint') return Number(value)
+  if (value instanceof Date) return formatDateTime(value)
+  if (Prisma.Decimal.isDecimal(value)) return value.toNumber()
+  if (Array.isArray(value)) return value.map(serialize)
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, serialize(item)]))
+  }
+  return value
+}
+
+export function toApi<T>(value: T): ApiValue<T> {
+  return serialize(value) as ApiValue<T>
+}
+
+export function inTransaction<T>(fn: () => Promise<T>): Promise<T> {
+  if (transactionContext.getStore()) return fn()
+  return prisma.$transaction((transaction) => transactionContext.run(transaction, fn))
+}
+
+export async function closeDatabase(): Promise<void> {
+  await prisma.$disconnect()
 }

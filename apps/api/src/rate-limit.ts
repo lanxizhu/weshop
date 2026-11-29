@@ -57,6 +57,12 @@ export const orderCreateRateLimit = createRateLimit({
   message: '下单请求过于频繁，请稍后重试',
 })
 
+export const trackingRefreshRateLimit = createRateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  message: '轨迹刷新请求过于频繁，请稍后重试',
+})
+
 export const uploadRateLimit = createRateLimit({
   windowMs: 15 * 60 * 1000,
   max: 30,

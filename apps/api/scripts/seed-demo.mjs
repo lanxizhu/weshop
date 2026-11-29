@@ -2,7 +2,7 @@
  * 演示数据种子脚本（幂等，可重复执行）
  *
  * 用法：pnpm seed（等价于 pnpm --filter api seed）
- * 可用 API_DB_PATH 覆盖目标数据库（默认 apps/api/server/data.db）；空库会自动初始化表结构。
+ * 通过 API_MYSQL_* 环境变量选择 MySQL 数据库；执行前由 seed 命令应用 Prisma 迁移。
  *
  * 行为：
  * - 按分类名 / 商品名 / 规格名判重，已存在则跳过，不会产生重复数据
@@ -12,7 +12,7 @@
  */
 
 import process from 'node:process'
-import { db, inTransaction, syncProductDerivedFields, writeStockLog } from '../src/db.js'
+import { closeDatabase, databaseNow, getDb, inTransaction, syncProductDerivedFields, writeStockLog } from '../src/db.js'
 
 // ---------- 数据定义 ----------
 
@@ -337,42 +337,38 @@ const stats = { categories: 0, products: 0, skus: 0, extended: 0, renamed: 0, im
 try {
   await inTransaction(async () => {
     // 分类（按名称判重，sort_order 接续最大值）
-    const findCategory = db.prepare('SELECT id FROM categories WHERE name=?')
-    const insertCategory = db.prepare('INSERT INTO categories (name, sort_order) VALUES (?, ?)')
-    const sortRow = await db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM categories').get()
-    let nextSort = sortRow.m
+    const aggregate = await getDb().category.aggregate({ _max: { sort_order: true } })
+    let nextSort = aggregate._max.sort_order ?? 0
     for (const name of NEW_CATEGORIES) {
-      if (await findCategory.get(name))
+      if (await getDb().category.findUnique({ where: { name }, select: { id: true } }))
         continue
-      await insertCategory.run(name, ++nextSort)
+      await getDb().category.create({ data: { name, sort_order: ++nextSort } })
       stats.categories++
     }
 
-    const findProduct = db.prepare('SELECT id FROM products WHERE name=?')
-    const insertProduct = db.prepare(
-      `INSERT INTO products (name, category, price, stock, description, status) VALUES (?, ?, 0, 0, ?, ?)`,
-    )
-    const insertSku = db.prepare(
-      'INSERT INTO product_skus (product_id, name, price, stock, image, sort_order) VALUES (?, ?, ?, ?, ?, ?)',
-    )
-    const insertImage = db.prepare(
-      'INSERT INTO product_images (product_id, url, sort_order) VALUES (?, ?, ?)',
-    )
-    const findSku = db.prepare('SELECT id, stock FROM product_skus WHERE product_id=? AND name=?')
-
     // 新商品
     for (const p of NEW_PRODUCTS) {
-      if (await findProduct.get(p.name))
+      if (await getDb().product.findFirst({ where: { name: p.name }, select: { id: true } }))
         continue
-      const insertedProduct = await insertProduct.run(p.name, p.category, p.description, p.status)
-      const productId = insertedProduct.lastInsertRowid
+      const insertedProduct = await getDb().product.create({
+        data: {
+          name: p.name,
+          category: p.category,
+          price: 0,
+          stock: 0,
+          description: p.description,
+          status: p.status,
+        },
+      })
+      const productId = insertedProduct.id
       for (const [i, [skuName, price, stock]] of p.skus.entries()) {
-        const insertedSku = await insertSku.run(productId, skuName, price, stock, '', i)
-        const skuId = insertedSku.lastInsertRowid
+        const insertedSku = await getDb().productSku.create({
+          data: { product_id: productId, name: skuName, price, stock, image: '', sort_order: i },
+        })
         if (stock > 0) {
           await writeStockLog({
             product_id: productId,
-            sku_id: skuId,
+            sku_id: Number(insertedSku.id),
             sku_name: skuName,
             delta: stock,
             stock_after: stock,
@@ -383,9 +379,15 @@ try {
         }
         stats.skus++
       }
-      for (let i = 1; i <= p.imageCount; i++) {
-        await insertImage.run(productId, img(p.seed, i), i - 1)
-        stats.images++
+      if (p.imageCount > 0) {
+        await getDb().productImage.createMany({
+          data: Array.from({ length: p.imageCount }, (_, index) => ({
+            product_id: productId,
+            url: img(p.seed, index + 1),
+            sort_order: index,
+          })),
+        })
+        stats.images += p.imageCount
       }
       await syncProductDerivedFields(productId)
       stats.products++
@@ -393,34 +395,40 @@ try {
 
     // 存量商品规格扩展
     for (const ext of PRODUCT_EXTENSIONS) {
-      const product = await findProduct.get(ext.name)
+      const product = await getDb().product.findFirst({ where: { name: ext.name }, select: { id: true } })
       if (!product)
         continue
       const productId = product.id
 
       if (ext.renameDefaultTo) {
-        const r = await db.prepare(
-          `UPDATE product_skus SET name=?, updated_at=NOW()
-           WHERE product_id=? AND name='默认规格'`,
-        ).run(ext.renameDefaultTo, productId)
-        if (r.changes > 0)
+        const result = await getDb().productSku.updateMany({
+          where: { product_id: productId, name: '默认规格' },
+          data: { name: ext.renameDefaultTo, updated_at: databaseNow() },
+        })
+        if (result.count > 0)
           stats.renamed++
       }
 
-      const sortRow = await db.prepare(
-        'SELECT COALESCE(MAX(sort_order), -1) AS m FROM product_skus WHERE product_id=?',
-      ).get(productId)
-      let sort = sortRow.m
+      const sortRow = await getDb().productSku.aggregate({
+        where: { product_id: productId },
+        _max: { sort_order: true },
+      })
+      let sort = sortRow._max.sort_order ?? -1
       let added = 0
       for (const [skuName, price, stock] of ext.skus) {
-        if (await findSku.get(productId, skuName))
+        if (await getDb().productSku.findFirst({
+          where: { product_id: productId, name: skuName },
+          select: { id: true },
+        })) {
           continue
-        const insertedSku = await insertSku.run(productId, skuName, price, stock, '', ++sort)
-        const skuId = insertedSku.lastInsertRowid
+        }
+        const insertedSku = await getDb().productSku.create({
+          data: { product_id: productId, name: skuName, price, stock, image: '', sort_order: ++sort },
+        })
         if (stock > 0) {
           await writeStockLog({
             product_id: productId,
-            sku_id: skuId,
+            sku_id: Number(insertedSku.id),
             sku_name: skuName,
             delta: stock,
             stock_after: stock,
@@ -444,17 +452,17 @@ catch (e) {
   process.exit(1)
 }
 
-const totals = {
-  categories: (await db.prepare('SELECT COUNT(*) AS n FROM categories').get()).n,
-  products: (await db.prepare('SELECT COUNT(*) AS n FROM products').get()).n,
-  skus: (await db.prepare('SELECT COUNT(*) AS n FROM product_skus').get()).n,
-}
+const [categories, products, skus] = await Promise.all([
+  getDb().category.count(),
+  getDb().product.count(),
+  getDb().productSku.count(),
+])
 
 console.log('演示数据写入完成：')
 console.log(`  新增分类 ${stats.categories} 个，新增商品 ${stats.products} 个，新增规格 ${stats.skus} 条，新增图片 ${stats.images} 张`)
 console.log(`  存量扩展：${stats.extended} 个商品追加规格，${stats.renamed} 条默认规格改名`)
-console.log(`  当前总量：分类 ${totals.categories}，商品 ${totals.products}，规格 ${totals.skus}`)
+console.log(`  当前总量：分类 ${categories}，商品 ${products}，规格 ${skus}`)
 if (stats.products === 0 && stats.skus === 0 && stats.categories === 0) {
   console.log('  （全部已存在，无需重复写入）')
 }
-await db.close()
+await closeDatabase()

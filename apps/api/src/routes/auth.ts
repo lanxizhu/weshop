@@ -2,7 +2,7 @@ import { Router } from 'express'
 import type { LoginResult } from '@weshop/shared'
 import { requireAuth, signToken } from '../auth.js'
 import { WX_APPID, WX_SECRET } from '../config.js'
-import { db, getUserById, upsertUserByOpenid } from '../db.js'
+import { databaseNow, entityId, getDb, getUserById, upsertUserByOpenid } from '../db.js'
 import { logger } from '../logger.js'
 import { validateProfile } from '../validate.js'
 
@@ -72,9 +72,13 @@ authRouter.put('/me', requireAuth, async (req, res) => {
   const result = validateProfile(req.body)
   if (result.errors) return res.status(400).json({ errors: result.errors })
   const uid = res.locals.uid as number
-  await db.prepare(
-    `UPDATE users SET nick_name=COALESCE(?, nick_name), avatar_url=COALESCE(?, avatar_url),
-     updated_at=NOW() WHERE id=?`,
-  ).run(result.value.nick_name ?? null, result.value.avatar_url ?? null, uid)
+  await getDb().user.update({
+    where: { id: entityId(uid) },
+    data: {
+      ...(result.value.nick_name !== undefined ? { nick_name: result.value.nick_name } : {}),
+      ...(result.value.avatar_url !== undefined ? { avatar_url: result.value.avatar_url } : {}),
+      updated_at: databaseNow(),
+    },
+  })
   res.json({ user: await getUserById(uid) })
 })

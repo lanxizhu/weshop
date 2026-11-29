@@ -2,7 +2,7 @@ import { Router } from 'express'
 import type { SystemSettings } from '@weshop/shared'
 import { DEFAULT_SYSTEM_SETTINGS } from '@weshop/shared'
 import { requireAdmin } from '../auth.js'
-import { db, inTransaction } from '../db.js'
+import { databaseNow, inTransaction, getDb } from '../db.js'
 import { validateSystemSettings } from '../validate.js'
 
 const SETTING_KEYS = Object.keys(DEFAULT_SYSTEM_SETTINGS) as Array<keyof SystemSettings>
@@ -10,23 +10,34 @@ type SettingsTable = 'system_settings' | 'system_setting_defaults'
 
 async function readSettings(table: SettingsTable): Promise<SystemSettings> {
   const settings = { ...DEFAULT_SYSTEM_SETTINGS }
-  const placeholders = SETTING_KEYS.map(() => '?').join(',')
-  const rows = await db.prepare(
-    `SELECT \`key\`, value FROM ${table} WHERE \`key\` IN (${placeholders})`,
-  ).all<{ key: keyof SystemSettings, value: string }>(...SETTING_KEYS)
-  const stored = new Map(rows.map((row) => [row.key, row.value]))
+  const where = { key: { in: [...SETTING_KEYS] } }
+  const rows = table === 'system_settings'
+    ? await getDb().systemSetting.findMany({ where })
+    : await getDb().systemSettingDefault.findMany({ where })
+  const stored = new Map(rows.map((row) => [row.key as keyof SystemSettings, row.value]))
   for (const key of SETTING_KEYS) settings[key] = stored.get(key) ?? settings[key]
   return settings
 }
 
 async function writeSettings(table: SettingsTable, settings: SystemSettings): Promise<void> {
   await inTransaction(async () => {
-    const statement = db.prepare(
-      `INSERT INTO ${table} (\`key\`, value, updated_at)
-       VALUES (?, ?, NOW())
-       ON DUPLICATE KEY UPDATE value=VALUES(value), updated_at=VALUES(updated_at)`,
-    )
-    for (const key of SETTING_KEYS) await statement.run(key, settings[key])
+    for (const key of SETTING_KEYS) {
+      const data = { value: settings[key], updated_at: databaseNow() }
+      if (table === 'system_settings') {
+        await getDb().systemSetting.upsert({
+          where: { key },
+          create: { key, value: settings[key] },
+          update: data,
+        })
+      }
+      else {
+        await getDb().systemSettingDefault.upsert({
+          where: { key },
+          create: { key, value: settings[key] },
+          update: data,
+        })
+      }
+    }
   })
 }
 

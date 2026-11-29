@@ -6,8 +6,9 @@
 **/logs
 **/.DS_Store
 
-# API 运行期数据（SQLite 与上传文件通过 volume 持久化，不随镜像分发）
+# API 运行期数据与本地生成的 Prisma Client
 apps/api/server
+apps/api/src/generated
 
 # 小程序产物无需进入任何镜像
 apps/miniprogram/dist

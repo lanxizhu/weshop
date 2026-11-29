@@ -1,5 +1,7 @@
 /** 订单模块类型定义（与 apps/api MySQL orders / order_items 表对应） */
 
+import type { Shipment } from "./shipment.js";
+
 export type OrderStatus = "pending" | "paid" | "shipped" | "completed" | "cancelled";
 
 /** 订单明细（下单时的商品/规格快照，不随商品后续编辑变化） */
@@ -38,6 +40,8 @@ export interface Order {
   cancel_reason: string;
   created_at: string;
   updated_at: string;
+  /** 发货后存在；历史已发货订单可能为 null */
+  shipment: Shipment | null;
   items: OrderItem[];
 }
 

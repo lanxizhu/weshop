@@ -1,15 +1,27 @@
 import { z } from 'zod'
 import type {
   AddressInput,
+  AdminCreateInput,
+  AdminPasswordInput,
+  AdminStatusInput,
   CartAddInput,
   CartQuantityInput,
   CreateOrderInput,
   ProductInput,
   ProfileInput,
+  ShipmentInput,
+  ShippingIntegrationInput,
   StockAdjustInput,
   SystemSettingsInput,
 } from '@weshop/shared'
-import { MAX_CART_ITEM_QUANTITY, MAX_ORDER_REMARK_LENGTH, PHONE_REGEX } from '@weshop/shared'
+import {
+  MAX_CART_ITEM_QUANTITY,
+  MAX_ORDER_REMARK_LENGTH,
+  MAX_TRACKING_CACHE_SECONDS,
+  MIN_TRACKING_CACHE_SECONDS,
+  PHONE_REGEX,
+  SHIPPING_CARRIERS,
+} from '@weshop/shared'
 
 export type ValidationResult<T = ProductInput> =
   | { errors: string[]; value?: never }
@@ -270,12 +282,76 @@ export function validateOrderCreate(body: unknown): OrderCreateResult {
   return parseWithSchema(orderCreateSchema, body)
 }
 
+const TRACKING_NO_ERROR = '运单号需为 4~64 位字母、数字或连字符，且以字母或数字开头'
+const shipmentSchema = bodyObject({
+  carrier_code: z.preprocess(
+    value => typeof value === 'string' ? value.trim() : value,
+    z.string({ error: '请选择有效的快递公司' })
+      .refine(value => SHIPPING_CARRIERS.some(carrier => carrier.code === value), '请选择有效的快递公司')
+      .transform(value => value as ShipmentInput['carrier_code'])
+  ),
+  tracking_no: z.preprocess(
+    value => value ?? '',
+    z.string({ error: TRACKING_NO_ERROR }).trim().regex(/^[A-Za-z0-9][A-Za-z0-9-]{3,63}$/, TRACKING_NO_ERROR)
+  ),
+})
+
+/** 校验发货与快递修正请求：承运商必须来自内置目录，运单号去除首尾空白 */
+export function validateShipment(body: unknown): ValidationResult<ShipmentInput> {
+  return parseWithSchema(shipmentSchema, body)
+}
+
+const TRACK_CACHE_ERROR = `查询缓存需为 ${MIN_TRACKING_CACHE_SECONDS}~${MAX_TRACKING_CACHE_SECONDS} 秒的整数`
+const shippingIntegrationSchema = bodyObject({
+  enabled: z.boolean({ error: '启禁用状态必须是布尔值' }),
+  cache_seconds: numeric(
+    z.number({ error: TRACK_CACHE_ERROR })
+      .int(TRACK_CACHE_ERROR)
+      .min(MIN_TRACKING_CACHE_SECONDS, TRACK_CACHE_ERROR)
+      .max(MAX_TRACKING_CACHE_SECONDS, TRACK_CACHE_ERROR)
+  ),
+})
+
+/** 快递100查询频率遵循官方限制：同一单号至少间隔 30 分钟 */
+export function validateShippingIntegration(body: unknown): ValidationResult<ShippingIntegrationInput> {
+  return parseWithSchema(shippingIntegrationSchema, body)
+}
+
 const passwordSchema = z.string()
   .min(8, '新密码长度不能少于 8 位')
+  .max(128, '新密码不能超过 128 位')
   .refine(value => /[a-zA-Z]/.test(value) && /\d/.test(value), '新密码必须同时包含字母和数字')
 
 /** 校验新密码强度：至少 8 位且同时包含字母与数字，返回错误文案列表（空数组表示通过） */
 export function validatePasswordStrength(password: string): string[] {
   const result = parseWithSchema(passwordSchema, password)
   return result.errors ?? []
+}
+
+const ADMIN_USERNAME_ERROR = '用户名需为 3~32 位，以字母开头，仅含字母、数字、下划线或连字符'
+const adminCreateSchema = bodyObject({
+  username: z.preprocess(
+    value => typeof value === 'string' ? value.trim() : value,
+    z.string({ error: ADMIN_USERNAME_ERROR }).regex(/^[A-Za-z][A-Za-z0-9_-]{2,31}$/, ADMIN_USERNAME_ERROR)
+  ),
+  password: passwordSchema,
+})
+
+/** 新增后台账号：规范用户名并复用管理员密码强度规则 */
+export function validateAdminCreate(body: unknown): ValidationResult<AdminCreateInput> {
+  return parseWithSchema(adminCreateSchema, body)
+}
+
+const adminPasswordSchema = bodyObject({ password: passwordSchema })
+
+export function validateAdminPassword(body: unknown): ValidationResult<AdminPasswordInput> {
+  return parseWithSchema(adminPasswordSchema, body)
+}
+
+const adminStatusSchema = bodyObject({
+  status: z.enum(['normal', 'disabled'], { error: '状态不合法' }),
+})
+
+export function validateAdminStatus(body: unknown): ValidationResult<AdminStatusInput> {
+  return parseWithSchema(adminStatusSchema, body)
 }

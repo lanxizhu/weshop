@@ -57,10 +57,15 @@ await createProduct({ name: '新商品', price: 99, stock: 10, category: '数码
 
 | 函数 | 接口 | 说明 |
 |---|---|---|
-| `adminLogin(username, password)` | `POST /api/admin/auth/login` | 登录，返回 `{ token, admin }`；用户名或密码错误统一 401 |
-| `fetchAdminMe()` | `GET /api/admin/auth/me` | 当前管理员，返回 `{ admin }` |
+| `adminLogin(username, password)` | `POST /api/admin/auth/login` | 登录，返回 `{ token, admin }`；用户名或密码错误统一 401，禁用账号返回 403 |
+| `fetchAdminMe()` | `GET /api/admin/auth/me` | 当前管理员，返回 `{ admin }`，含 `status` 与 `is_super_admin` |
+| `fetchAdminUsers()` | `GET /api/admin/users` | 后台账号列表，仅主管理员可用 |
+| `createAdminUser(input)` | `POST /api/admin/users` | 新增普通后台账号，body：`{ username, password }`；用户名重复返回 409 |
+| `resetAdminUserPassword(id, password)` | `PUT /api/admin/users/:id/password` | 重置密码并吊销旧令牌；重置当前主账号时返回新 `token` |
+| `setAdminUserStatus(id, status)` | `PATCH /api/admin/users/:id/status` | `normal` / `disabled`；状态变更吊销旧令牌，主管理员不可禁用 |
+| `deleteAdminUser(id)` | `DELETE /api/admin/users/:id` | 删除普通后台账号，主管理员不可删除 |
 
-需管理员令牌的接口：`/api/admin/**` 全部、商品/分类全部写操作（POST/PUT/PATCH/DELETE）、`GET /api/stats`、`GET /api/users`、`GET /api/products/export.csv`。保持公开：`GET /api/products`、`GET /api/categories`（小程序 C 端在用）。`POST /api/uploads` 用户或管理员令牌皆可（小程序头像上传共用）。
+需管理员令牌的接口：`/api/admin/**` 全部、商品/分类全部写操作（POST/PUT/PATCH/DELETE）、`GET /api/stats`、`GET /api/users`、`GET /api/products/export.csv`。其中 `/api/admin/users/**` 还要求数据库中的 `is_super_admin=true`，普通后台账号返回 403；前端“后台用户”菜单和页面使用同一服务端权限字段，不仅依赖隐藏菜单。保持公开：`GET /api/products`、`GET /api/categories`（小程序 C 端在用）。`POST /api/uploads` 用户或管理员令牌皆可（小程序头像上传共用）。
 
 ### 登录鉴权（小程序端）
 
@@ -135,7 +140,7 @@ Content-Type: application/json
 
 ### 订单（小程序端，需登录）
 
-全部接口需 `Authorization: Bearer <token>`，只能读写本人订单。下单时**服务端计算金额**（不信任前端传值），在**事务内原子扣减库存**（任一商品库存不足/已下架则整单回滚），并写入商品快照（`order_items` 的 `product_name/product_image/price`）与收货地址快照（`receiver/phone/province/city/district/detail`），不随商品、地址后续编辑变化。取消订单只回补订单明细中的原规格；待处理订单引用的规格禁止从商品编辑中删除，历史无 SKU 订单仅在商品仍为单一规格时安全回补。
+全部接口需 `Authorization: Bearer <token>`，只能读写本人订单。下单时**服务端计算金额**（不信任前端传值），在**事务内原子扣减库存**（任一商品库存不足/已下架则整单回滚），并写入商品快照（`order_items` 的 `product_name/product_image/price`）与收货地址快照（`receiver/phone/province/city/district/detail`），不随商品、地址后续编辑变化。取消订单只回补订单明细中的原规格；待处理订单引用的规格禁止从商品编辑中删除，历史无 SKU 订单仅在商品仍为单一规格时安全回补。订单的 `shipment` 为发货时的快递录单快照，未发货或历史无录单订单返回 `null`。
 
 订单状态机（`OrderStatus`）：
 
@@ -152,6 +157,7 @@ pending（待支付）─ pay ──→ paid（待发货）─ ship(管理端) �
 | `GET /api/orders/:id` | 本人订单详情，返回 `{ order }` |
 | `POST /api/orders/:id/pay` | 模拟支付：pending → paid（幂等，已支付直接返回成功），返回 `{ order }` |
 | `POST /api/orders/:id/cancel` | 用户取消：仅 pending 可取消，body：`{ reason? }`（默认「用户取消」），回补库存，返回 `{ order }` |
+| `POST /api/orders/:id/shipment/refresh` | 刷新本人订单的快递100真实轨迹，返回 `{ order, refreshed }`；缓存期内不调用第三方，`refreshed=false` |
 | `POST /api/orders/:id/confirm` | 确认收货：shipped → completed，返回 `{ order }` |
 
 下单 body 的 `source` 有两种形态（`CreateOrderSource`）：
@@ -195,6 +201,7 @@ pending（待支付）─ pay ──→ paid（待发货）─ ship(管理端) �
     "cancel_reason": "",
     "created_at": "2026-10-20 10:30:00",
     "updated_at": "2026-10-20 10:30:00",
+    "shipment": null,
     "items": [
       {
         "id": 12,
@@ -221,13 +228,20 @@ pending（待支付）─ pay ──→ paid（待发货）─ ship(管理端) �
 |---|---|---|
 | `fetchAdminOrders(params)` | `GET /api/admin/orders` | 订单列表，参数：`status`（all/pending/paid/shipped/completed/cancelled）、`keyword`（订单号/收货人模糊）、`page`、`pageSize`（默认 10，上限 50）；返回 `{ orders, total, page, pageSize }`，每条带 `items` 明细 |
 | `fetchAdminOrder(id)` | `GET /api/admin/orders/:id` | 订单详情（含明细与买家昵称），返回 `{ order }` |
-| `shipOrder(id)` | `POST /api/admin/orders/:id/ship` | 发货：paid → shipped；其他状态 400「仅待发货订单可发货」，返回 `{ order }` |
+| `shipOrder(id, input)` | `POST /api/admin/orders/:id/ship` | body：`{ carrier_code, tracking_no }`；快递录单与 paid → shipped 同事务提交，其他状态 400「仅待发货订单可发货」，返回 `{ order }` |
 | `cancelAdminOrder(id, reason?)` | `POST /api/admin/orders/:id/cancel` | 商家取消：pending/paid → cancelled，body：`{}` 或 `{ reason }`（默认「商家取消」），事务内回补库存，返回 `{ order }` |
 
 请求示例：
 
 ```http
 GET /api/admin/orders?status=paid&keyword=张三&page=1&pageSize=10
+```
+
+```http
+POST /api/admin/orders/8/ship
+Content-Type: application/json
+
+{ "carrier_code": "sf", "tracking_no": "SF123456789" }
 ```
 
 ```http
@@ -263,6 +277,7 @@ Content-Type: application/json
       "cancel_reason": "",
       "created_at": "2026-10-20 10:30:00",
       "updated_at": "2026-10-20 10:35:00",
+      "shipment": null,
       "items": [
         {
           "id": 12,
@@ -284,6 +299,26 @@ Content-Type: application/json
 ```
 
 `{ order }` 响应结构与 C 端订单详情一致，仅多 `nick_name` 字段。常见错误：订单不存在 404；状态不允许的操作 400（如「当前订单状态不可取消」）。
+
+### 快递（管理端）
+
+一笔订单最多一条 `shipment` 记录，仅由订单发货接口创建。承运商可选值及名称统一定义在 `@weshop/shared` 的 `SHIPPING_CARRIERS`；运单号为 4~64 位字母、数字或连字符，且以字母或数字开头。相同 `carrier_code + tracking_no` 不可关联多个订单。启用快递100对接后可主动刷新真实轨迹，节点持久化在 `shipment_tracks`；快递公司或运单号变化会清空旧轨迹，查询途中发生修正也会丢弃旧响应。
+
+| 函数 | 接口 | 说明 |
+|---|---|---|
+| `fetchAdminShipments(params)` | `GET /api/admin/shipments` | 快递列表，参数：`keyword`（运单号/订单号/收货人/买家/承运商）、`page`、`pageSize`；返回 `{ shipments, total, page, pageSize }` |
+| `fetchAdminShipment(id)` | `GET /api/admin/shipments/:id` | 快递详情及关联订单、买家摘要，返回 `{ shipment }` |
+| `updateAdminShipment(id, input)` | `PUT /api/admin/shipments/:id` | body：`{ carrier_code, tracking_no }`，修正录单信息但不改变发货时间，返回 `{ shipment }` |
+| `refreshAdminShipment(id)` | `POST /api/admin/shipments/:id/refresh` | 查询快递100真实轨迹，返回 `{ shipment, refreshed }`；缓存期内不重复调用第三方 |
+
+### 快递100对接（管理端）
+
+| 函数 | 接口 | 说明 |
+|---|---|---|
+| `fetchShippingIntegration()` | `GET /api/admin/shipping-integration` | 返回 `{ integration }`，包含启禁用、缓存秒数、查询地址和 `credentials_configured`，**不包含 customer/key 原值** |
+| `updateShippingIntegration(input)` | `PUT /api/admin/shipping-integration` | body：`{ enabled, cache_seconds }`；缓存为 1800~86400 秒整数，启用前必须配置完整环境变量凭证 |
+
+凭证只通过服务端 `KUAIDI100_CUSTOMER` / `KUAIDI100_KEY` 注入。实时查询使用官方 `https://poll.kuaidi100.com/poll/query.do` 和大写 MD5 签名；同一单号至少间隔 30 分钟，查询时间通过数据库条件认领避免多实例并发重复调用。管理端和买家都需主动刷新，不会在列表加载时自动轮询。
 
 ### 数据统计（管理端）
 

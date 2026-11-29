@@ -12,6 +12,8 @@ allowBuilds:
   "@parcel/watcher": true
   core-js: true
   core-js-pure: true
+  prisma: true
+  "@prisma/engines": true
 
 # Taro 编译器会从项目目录解析其内部包（如 @tarojs/shared），pnpm 严格隔离下需提升到根 node_modules
 publicHoistPattern:
@@ -38,6 +40,7 @@ overrides:
   "fast-uri": "3.1.9"
   "postcss-selector-parser": "6.1.5"
   "katex": "0.18.2"
+  "effect": "3.22.1"
 
 # 这些库未把 @types/react 声明为 peer/dep，类型解析会落到 .pnpm 提升区的 React 18 类型上，
 # 与 web 端的 React 19 类型冲突。显式补 peer 声明，让它们跟随使用方（web）的 @types/react@19。
@@ -54,3 +57,7 @@ packageExtensions:
   vaul:
     peerDependencies:
       "@types/react": "*"
+
+permissions:
+  '@tanstack/react-router':
+    skills: true

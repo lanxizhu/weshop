@@ -1,11 +1,14 @@
 import express from 'express'
-import { requireAdmin } from './auth.js'
+import { requireAdmin, requireSuperAdmin } from './auth.js'
 import { TRUST_PROXY, UPLOAD_DIR } from './config.js'
 import { errorHandler, httpLogger } from './logger.js'
 import { loginRateLimit, orderCreateRateLimit, uploadRateLimit } from './rate-limit.js'
 import { addressesRouter } from './routes/addresses.js'
 import { adminAuthRouter } from './routes/admin-auth.js'
 import { adminOrdersRouter } from './routes/admin-orders.js'
+import { adminShipmentsRouter } from './routes/admin-shipments.js'
+import { adminShippingIntegrationRouter } from './routes/admin-shipping-integration.js'
+import { adminUsersRouter } from './routes/admin-users.js'
 import { authRouter } from './routes/auth.js'
 import { cartRouter } from './routes/cart.js'
 import { categoriesRouter } from './routes/categories.js'
@@ -43,7 +46,10 @@ export function createApp() {
   app.use('/api/cart', cartRouter)
   app.use('/api/orders', ordersRouter)
   app.use('/api/admin/auth', adminAuthRouter)
+  app.use('/api/admin/users', requireAdmin, requireSuperAdmin, adminUsersRouter)
   app.use('/api/admin/orders', requireAdmin, adminOrdersRouter)
+  app.use('/api/admin/shipments', requireAdmin, adminShipmentsRouter)
+  app.use('/api/admin/shipping-integration', requireAdmin, adminShippingIntegrationRouter)
   app.use('/api/admin/stats', requireAdmin, statsRouter)
   // 清理 UPLOAD_DIR 中全库无引用的孤儿图片，返回 { deleted, freedBytes }
   app.post('/api/admin/uploads/cleanup', requireAdmin, async (_req, res) => {

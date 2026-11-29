@@ -37,6 +37,9 @@ services:
       # 微信小程序登录凭证；不配置时登录走 Mock 模式
       WX_APPID: ${WX_APPID:-}
       WX_SECRET: ${WX_SECRET:-}
+      # 可选快递100实时轨迹凭证；后台仅显示是否已配置，不返回原值
+      KUAIDI100_CUSTOMER: ${KUAIDI100_CUSTOMER:-}
+      KUAIDI100_KEY: ${KUAIDI100_KEY:-}
     volumes:
       - api-data:/data
     expose:
