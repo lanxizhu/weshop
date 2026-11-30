@@ -3,6 +3,7 @@ import type {
   AddressInput,
   AdminCreateInput,
   AdminPasswordInput,
+  AdminProfileInput,
   AdminStatusInput,
   CartAddInput,
   CartQuantityInput,
@@ -329,17 +330,37 @@ export function validatePasswordStrength(password: string): string[] {
 }
 
 const ADMIN_USERNAME_ERROR = '用户名需为 3~32 位，以字母开头，仅含字母、数字、下划线或连字符'
+const adminUsernameSchema = z.preprocess(
+  value => typeof value === 'string' ? value.trim() : value,
+  z.string({ error: ADMIN_USERNAME_ERROR }).regex(/^[A-Za-z][A-Za-z0-9_-]{2,31}$/, ADMIN_USERNAME_ERROR)
+)
 const adminCreateSchema = bodyObject({
-  username: z.preprocess(
-    value => typeof value === 'string' ? value.trim() : value,
-    z.string({ error: ADMIN_USERNAME_ERROR }).regex(/^[A-Za-z][A-Za-z0-9_-]{2,31}$/, ADMIN_USERNAME_ERROR)
-  ),
+  username: adminUsernameSchema,
   password: passwordSchema,
 })
 
 /** 新增后台账号：规范用户名并复用管理员密码强度规则 */
 export function validateAdminCreate(body: unknown): ValidationResult<AdminCreateInput> {
   return parseWithSchema(adminCreateSchema, body)
+}
+
+const adminProfileSchema = bodyObject({
+  username: adminUsernameSchema,
+  nick_name: z.preprocess(
+    value => value ?? '',
+    z.string({ error: '昵称不能为空且不能超过 24 字' }).trim().min(1, '昵称不能为空且不能超过 24 字').max(24, '昵称不能为空且不能超过 24 字')
+  ),
+  avatar_url: z.preprocess(
+    value => value ?? '',
+    z.string({ error: '头像地址必须是 http(s) 链接或 /uploads/ 路径' })
+      .trim()
+      .refine(value => value === '' || IMAGE_URL_REGEX.test(value), '头像地址必须是 http(s) 链接或 /uploads/ 路径')
+  ),
+})
+
+/** 后台账号资料全量更新；主账号登录名限制在路由中按目标权限判断 */
+export function validateAdminProfile(body: unknown): ValidationResult<AdminProfileInput> {
+  return parseWithSchema(adminProfileSchema, body)
 }
 
 const adminPasswordSchema = bodyObject({ password: passwordSchema })

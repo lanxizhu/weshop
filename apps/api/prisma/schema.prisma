@@ -72,9 +72,12 @@ model Admin {
   token_version  Int      @default(0) @db.Int
   status         String   @default("normal") @db.VarChar(20)
   is_super_admin Boolean  @default(false)
+  nick_name      String   @default("") @db.VarChar(24)
+  avatar_url     String   @db.Text
   created_at     DateTime @default(dbgenerated("CURRENT_TIMESTAMP(0)")) @db.DateTime(0)
   updated_at     DateTime @default(dbgenerated("CURRENT_TIMESTAMP(0)")) @db.DateTime(0)
 
+  @@index([avatar_url(length: 255)], map: "idx_admins_avatar_url")
   @@map("admins")
 }
 

@@ -1,7 +1,9 @@
 import type { UserListItem } from '@weshop/shared'
-import { Ban, CircleCheck, MapPin, Users as UsersIcon } from 'lucide-react'
+import type { FormEvent } from 'react'
+import { Ban, CircleCheck, MapPin, Pencil, UserRound, Users as UsersIcon } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
+import { ProfileFormFields } from '@/components/profile-form-fields'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -12,14 +14,23 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { UserDetailDrawer } from '@/components/user-detail-drawer'
 import { useLatestRequest } from '@/hooks/use-latest-request'
-import { fetchUsers, onServerRecover, setUserStatus } from '@/lib/api'
+import { fetchUsers, onServerRecover, setUserStatus, updateUserProfile } from '@/lib/api'
 
 const fmtTime = (s: string) => s?.slice(0, 16) ?? '-'
 
@@ -36,6 +47,11 @@ export default function Users() {
   const [viewingId, setViewingId] = useState<number | null>(null)
   const [statusTarget, setStatusTarget] = useState<UserListItem | null>(null)
   const [acting, setActing] = useState(false)
+  const [profileTarget, setProfileTarget] = useState<UserListItem | null>(null)
+  const [profileNickName, setProfileNickName] = useState('')
+  const [profileAvatarUrl, setProfileAvatarUrl] = useState('')
+  const [profileSaving, setProfileSaving] = useState(false)
+  const [profileUploading, setProfileUploading] = useState(false)
 
   // 详情抽屉展示数据直接取自当前列表，禁用/恢复等操作可实时同步
   const viewing = viewingId == null ? null : (users.find(u => u.id === viewingId) ?? null)
@@ -74,6 +90,35 @@ export default function Users() {
       load().catch(e => toast.error(e instanceof Error ? e.message : '加载失败'))
     })
   }, [load])
+
+  function openProfileDialog(user: UserListItem) {
+    setProfileTarget(user)
+    setProfileNickName(user.nick_name)
+    setProfileAvatarUrl(user.avatar_url)
+    setProfileUploading(false)
+  }
+
+  async function handleSaveProfile(event: FormEvent) {
+    event.preventDefault()
+    if (!profileTarget)
+      return
+    setProfileSaving(true)
+    try {
+      const { user } = await updateUserProfile(profileTarget.id, {
+        nick_name: profileNickName.trim(),
+        avatar_url: profileAvatarUrl.trim(),
+      })
+      setUsers(previous => previous.map(item => item.id === user.id ? { ...item, ...user } : item))
+      toast.success(`「${user.nick_name}」的资料已更新`)
+      setProfileTarget(null)
+    }
+    catch (error) {
+      toast.error(error instanceof Error ? error.message : '资料保存失败')
+    }
+    finally {
+      setProfileSaving(false)
+    }
+  }
 
   async function handleSetStatus() {
     if (!statusTarget)
@@ -121,7 +166,7 @@ export default function Users() {
         </div>
 
         <p className="text-sm text-muted-foreground">
-          小程序端微信登录（开发环境为 Mock）后自动注册；此处分页展示用户及其收货地址数量。点击行可查看用户详情。
+          小程序端微信登录（开发环境为 Mock）后自动注册；可修改用户昵称和头像，点击行可查看地址与订单详情。
         </p>
 
         <Card>
@@ -167,7 +212,15 @@ export default function Users() {
                           onClick={() => setViewingId(u.id)}
                         >
                           <TableCell className="text-muted-foreground">{u.id}</TableCell>
-                          <TableCell className="font-medium">{u.nick_name}</TableCell>
+                          <TableCell>
+                            <div className="flex items-center gap-2">
+                              <Avatar className="size-8 border">
+                                <AvatarImage src={u.avatar_url || undefined} alt={u.nick_name} className="object-cover" />
+                                <AvatarFallback><UserRound className="h-4 w-4 text-muted-foreground" /></AvatarFallback>
+                              </Avatar>
+                              <span className="truncate font-medium">{u.nick_name}</span>
+                            </div>
+                          </TableCell>
                           <TableCell className="font-mono text-xs text-muted-foreground">{u.openid}</TableCell>
                           <TableCell>{u.address_count}</TableCell>
                           <TableCell>
@@ -177,26 +230,32 @@ export default function Users() {
                           </TableCell>
                           <TableCell className="text-muted-foreground">{fmtTime(u.created_at)}</TableCell>
                           <TableCell className="text-right" onClick={e => e.stopPropagation()}>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className={u.status === 'disabled' ? undefined : 'text-destructive hover:text-destructive'}
-                              onClick={() => setStatusTarget(u)}
-                            >
-                              {u.status === 'disabled'
-                                ? (
-                                    <>
-                                      <CircleCheck className="mr-1 h-4 w-4" />
-                                      恢复
-                                    </>
-                                  )
-                                : (
-                                    <>
-                                      <Ban className="mr-1 h-4 w-4" />
-                                      禁用
-                                    </>
-                                  )}
-                            </Button>
+                            <div className="flex justify-end gap-1">
+                              <Button variant="ghost" size="sm" onClick={() => openProfileDialog(u)}>
+                                <Pencil className="mr-1 h-4 w-4" />
+                                编辑资料
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className={u.status === 'disabled' ? undefined : 'text-destructive hover:text-destructive'}
+                                onClick={() => setStatusTarget(u)}
+                              >
+                                {u.status === 'disabled'
+                                  ? (
+                                      <>
+                                        <CircleCheck className="mr-1 h-4 w-4" />
+                                        恢复
+                                      </>
+                                    )
+                                  : (
+                                      <>
+                                        <Ban className="mr-1 h-4 w-4" />
+                                        禁用
+                                      </>
+                                    )}
+                              </Button>
+                            </div>
                           </TableCell>
                         </TableRow>
                       ))
@@ -238,6 +297,37 @@ export default function Users() {
           </div>
         </Card>
       </main>
+
+      <Dialog
+        open={!!profileTarget}
+        onOpenChange={open => !open && !profileSaving && !profileUploading && setProfileTarget(null)}
+      >
+        <DialogContent className="max-h-[90dvh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>编辑用户资料</DialogTitle>
+            <DialogDescription>
+              修改「
+              {profileTarget?.nick_name}
+              」的昵称和头像，openid 与账号关联数据不会改变。
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSaveProfile} className="space-y-4">
+            <ProfileFormFields
+              idPrefix="edit-user-profile"
+              nickName={profileNickName}
+              avatarUrl={profileAvatarUrl}
+              disabled={profileSaving}
+              onNickNameChange={setProfileNickName}
+              onAvatarUrlChange={setProfileAvatarUrl}
+              onUploadingChange={setProfileUploading}
+            />
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={profileSaving || profileUploading} onClick={() => setProfileTarget(null)}>取消</Button>
+              <Button type="submit" disabled={profileSaving || profileUploading}>{profileSaving ? '保存中…' : '保存资料'}</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <UserDetailDrawer
         user={viewing}

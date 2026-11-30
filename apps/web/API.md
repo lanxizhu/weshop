@@ -46,6 +46,7 @@ await createProduct({ name: '新商品', price: 99, stock: 10, category: '数码
 | `reorderCategories(ids)` | `PUT /api/categories/reorder` | 按 ids 数组顺序重排（必须传入全部现有分类 id） |
 | `deleteCategory(id, migrateTo?)` | `DELETE /api/categories/:id?migrateTo=` | 空分类直接删；有商品时必须传 `migrateTo`（目标分类名），先迁移商品再删除，返回 `{ ok, migrated }` |
 | `fetchUsers(params)` | `GET /api/users` | 用户列表（按注册倒序，附 `address_count`）；参数 `page` / `pageSize`（默认 1 / 10，上限 50）；返回 `{ users, total, addressTotal, page, pageSize }`，其中 `addressTotal` 为不受分页影响的地址总数 |
+| `updateUserProfile(id, input)` | `PUT /api/users/:id/profile` | 管理端修改用户昵称与头像，body 至少包含 `nick_name` / `avatar_url` 之一；`openid` 不可修改 |
 
 ### 登录鉴权（管理端）
 
@@ -58,9 +59,10 @@ await createProduct({ name: '新商品', price: 99, stock: 10, category: '数码
 | 函数 | 接口 | 说明 |
 |---|---|---|
 | `adminLogin(username, password)` | `POST /api/admin/auth/login` | 登录，返回 `{ token, admin }`；用户名或密码错误统一 401，禁用账号返回 403 |
-| `fetchAdminMe()` | `GET /api/admin/auth/me` | 当前管理员，返回 `{ admin }`，含 `status` 与 `is_super_admin` |
+| `fetchAdminMe()` | `GET /api/admin/auth/me` | 当前管理员，返回 `{ admin }`，含 `nick_name`、`avatar_url`、`status` 与 `is_super_admin` |
 | `fetchAdminUsers()` | `GET /api/admin/users` | 后台账号列表，仅主管理员可用 |
 | `createAdminUser(input)` | `POST /api/admin/users` | 新增普通后台账号，body：`{ username, password }`；用户名重复返回 409 |
+| `updateAdminUserProfile(id, input)` | `PUT /api/admin/users/:id/profile` | 修改 `{ username, nick_name, avatar_url }`；主管理员登录名不可改，用户名重复返回 409，资料更新不吊销有效会话 |
 | `resetAdminUserPassword(id, password)` | `PUT /api/admin/users/:id/password` | 重置密码并吊销旧令牌；重置当前主账号时返回新 `token` |
 | `setAdminUserStatus(id, status)` | `PATCH /api/admin/users/:id/status` | `normal` / `disabled`；状态变更吊销旧令牌，主管理员不可禁用 |
 | `deleteAdminUser(id)` | `DELETE /api/admin/users/:id` | 删除普通后台账号，主管理员不可删除 |

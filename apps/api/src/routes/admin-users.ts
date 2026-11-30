@@ -6,11 +6,12 @@ import {
   getAdminById,
   listAdmins,
   updateAdminPassword,
+  updateAdminProfile,
   updateAdminStatus,
 } from '../db.js'
 import { hashPassword } from '../password.js'
 import { isUniqueConstraintError } from '../utils/prisma-error.js'
-import { validateAdminCreate, validateAdminPassword, validateAdminStatus } from '../validate.js'
+import { validateAdminCreate, validateAdminPassword, validateAdminProfile, validateAdminStatus } from '../validate.js'
 
 // 鉴权由 app.ts 挂载点的 requireAdmin + requireSuperAdmin 统一处理
 export const adminUsersRouter = Router()
@@ -29,6 +30,27 @@ adminUsersRouter.post('/', async (req, res) => {
   try {
     const admin = await createAdmin(parsed.value.username, await hashPassword(parsed.value.password))
     res.status(201).json({ admin })
+  }
+  catch (error) {
+    if (isUniqueConstraintError(error)) return res.status(409).json({ errors: ['用户名已存在'] })
+    throw error
+  }
+})
+
+/** 修改登录名称、昵称与头像；主账号登录名固定，避免误改后失去账号识别 */
+adminUsersRouter.put('/:id/profile', async (req, res) => {
+  const parsed = validateAdminProfile(req.body)
+  if (parsed.errors) return res.status(400).json({ errors: parsed.errors })
+
+  const target = await getAdminById(req.params.id)
+  if (!target) return res.status(404).json({ errors: ['后台用户不存在'] })
+  if (target.is_super_admin && parsed.value.username !== target.username) {
+    return res.status(400).json({ errors: ['主管理员登录名不可修改'] })
+  }
+
+  try {
+    const admin = await updateAdminProfile(target.id, parsed.value)
+    res.json({ admin })
   }
   catch (error) {
     if (isUniqueConstraintError(error)) return res.status(409).json({ errors: ['用户名已存在'] })

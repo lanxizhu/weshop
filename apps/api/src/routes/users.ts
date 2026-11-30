@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import type { Order, UserDetail, UserListItem } from '@weshop/shared'
 import { databaseNow, entityId, getDb, getUserById, toApi } from '../db.js'
+import { validateProfile } from '../validate.js'
 import { getOrderItemsForOrders } from './orders.js'
 
 // 鉴权由 app.ts 挂载点的 requireAdmin 统一处理
@@ -85,6 +86,19 @@ usersRouter.get('/:id/orders', async (req, res) => {
     page,
     pageSize,
   })
+})
+
+/** 管理端修改用户昵称与头像；openid 等账号关联字段不可修改 */
+usersRouter.put('/:id/profile', async (req, res) => {
+  const parsed = validateProfile(req.body)
+  if (parsed.errors) return res.status(400).json({ errors: parsed.errors })
+
+  const result = await getDb().user.updateMany({
+    where: { id: entityId(req.params.id) },
+    data: { ...parsed.value, updated_at: databaseNow() },
+  })
+  if (result.count === 0) return res.status(404).json({ errors: ['用户不存在'] })
+  res.json({ user: await getUserById(req.params.id) })
 })
 
 /** 禁用 / 恢复用户 */

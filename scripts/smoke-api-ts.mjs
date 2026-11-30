@@ -190,8 +190,9 @@ let adminAuth
   const initialPassword = 'Operator123'
   const nextPassword = 'Operator456'
   const loginHeaders = { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.241' }
-  const accountLogin = (password) => fetch(`${BASE}/api/admin/auth/login`, {
-    method: 'POST', headers: loginHeaders, body: JSON.stringify({ username, password }),
+  let currentUsername = username
+  const accountLogin = (password, loginName = currentUsername) => fetch(`${BASE}/api/admin/auth/login`, {
+    method: 'POST', headers: loginHeaders, body: JSON.stringify({ username: loginName, password }),
   })
   let managedAdminId = 0
   try {
@@ -242,6 +243,40 @@ let adminAuth
     check('普通后台账号新增后台用户 403', forbiddenCreate.status === 403)
     const normalAdminOrders = await fetch(`${BASE}/api/admin/orders`, { headers: accountAuth })
     check('普通后台账号仍可访问其他管理接口', normalAdminOrders.status === 200)
+
+    const avatarForm = new FormData()
+    avatarForm.append('file', new Blob([PNG], { type: 'image/png' }), 'admin-avatar.png')
+    const avatarUpload = await fetch(`${BASE}/api/uploads`, {
+      method: 'POST', headers: { Authorization: adminAuth.Authorization }, body: avatarForm,
+    })
+    const adminAvatarUrl = (await j(avatarUpload)).url
+    const renamedUsername = `${username}_new`
+    const profileUpdated = await fetch(`${BASE}/api/admin/users/${managedAdminId}/profile`, {
+      method: 'PUT', headers: adminAuth,
+      body: JSON.stringify({ username: renamedUsername, nick_name: '运营小助手', avatar_url: adminAvatarUrl }),
+    })
+    const profileBody = await j(profileUpdated)
+    check(
+      'PUT /admin/users/:id/profile 修改登录名、昵称和头像',
+      profileUpdated.status === 200 && profileBody.admin?.username === renamedUsername &&
+        profileBody.admin?.nick_name === '运营小助手' && profileBody.admin?.avatar_url === adminAvatarUrl
+    )
+    const oldNameLogin = await accountLogin(initialPassword, username)
+    check('管理员登录名修改后旧名称登录 401', oldNameLogin.status === 401)
+    currentUsername = renamedUsername
+    const renamedLogin = await accountLogin(initialPassword)
+    check('管理员登录名修改后新名称登录 200', renamedLogin.status === 200)
+    const profileTokenMe = await fetch(`${BASE}/api/admin/auth/me`, { headers: accountAuth })
+    check('管理员资料修改不吊销有效会话', profileTokenMe.status === 200)
+    const adminAvatarCleanup = await fetch(`${BASE}/api/admin/uploads/cleanup`, { method: 'POST', headers: adminAuth })
+    const adminAvatarResponse = await fetch(`${BASE}${adminAvatarUrl}`)
+    check('孤儿图片清理保留管理员头像引用', adminAvatarCleanup.status === 200 && adminAvatarResponse.status === 200)
+
+    const renamePrimary = await fetch(`${BASE}/api/admin/users/${primaryAdmin?.id}/profile`, {
+      method: 'PUT', headers: adminAuth,
+      body: JSON.stringify({ username: `root_${suffix}`, nick_name: primaryAdmin.nick_name, avatar_url: primaryAdmin.avatar_url }),
+    })
+    check('主管理员登录名不可修改', renamePrimary.status === 400)
 
     const disablePrimary = await fetch(`${BASE}/api/admin/users/${primaryAdmin?.id}/status`, {
       method: 'PATCH', headers: adminAuth, body: JSON.stringify({ status: 'disabled' }),
@@ -1049,6 +1084,27 @@ let uploadedUrl
     users.page === 1 && users.pageSize === 10 && users.total >= 1 && users.addressTotal >= 1 && users.users.length <= 10,
     JSON.stringify({ total: users.total, addressTotal: users.addressTotal, page: users.page, pageSize: users.pageSize })
   )
+
+  const profileWithUserToken = await fetch(`${BASE}/api/users/${lb.user.id}/profile`, {
+    method: 'PUT', headers: auth, body: JSON.stringify({ nick_name: '越权昵称' }),
+  })
+  check('PUT /users/:id/profile 买家 token 401', profileWithUserToken.status === 401)
+  const invalidAdminProfile = await fetch(`${BASE}/api/users/${lb.user.id}/profile`, {
+    method: 'PUT', headers: adminAuth, body: JSON.stringify({ nick_name: '', avatar_url: 'javascript:alert(1)' }),
+  })
+  check('PUT /users/:id/profile 非法昵称与头像 400', invalidAdminProfile.status === 400)
+  const adminProfile = await fetch(`${BASE}/api/users/${lb.user.id}/profile`, {
+    method: 'PUT', headers: adminAuth,
+    body: JSON.stringify({ nick_name: '后台修改昵称', avatar_url: '/uploads/smoke-user-avatar.png' }),
+  })
+  const adminProfileBody = await j(adminProfile)
+  check(
+    'PUT /users/:id/profile 管理员修改昵称和头像',
+    adminProfile.status === 200 && adminProfileBody.user?.nick_name === '后台修改昵称' &&
+      adminProfileBody.user?.avatar_url === '/uploads/smoke-user-avatar.png' && adminProfileBody.user?.openid === lb.user.openid
+  )
+  const profileMe = await j(await fetch(`${BASE}/api/auth/me`, { headers: auth }))
+  check('管理端修改用户资料后 C 端同步可见', profileMe.user?.nick_name === '后台修改昵称')
 
   // 清理本段剩余地址，避免污染后续运行
   const rest = await j(await fetch(`${BASE}/api/addresses`, { headers: auth }))

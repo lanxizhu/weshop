@@ -1,9 +1,10 @@
 import type { Admin } from '@weshop/shared'
 import type { FormEvent } from 'react'
 import { Link } from '@tanstack/react-router'
-import { Ban, CircleCheck, KeyRound, Plus, ShieldCheck, Trash2 } from 'lucide-react'
+import { Ban, CircleCheck, KeyRound, Pencil, Plus, ShieldCheck, Trash2, UserRound } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
+import { ProfileFormFields } from '@/components/profile-form-fields'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -14,6 +15,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -38,6 +40,7 @@ import {
   onServerRecover,
   resetAdminUserPassword,
   setAdminUserStatus,
+  updateAdminUserProfile,
 } from '@/lib/api'
 import { setToken } from '@/lib/auth'
 
@@ -87,7 +90,7 @@ function PasswordFields({
 }
 
 export default function AdminUsers() {
-  const { admin: currentAdmin, loading: sessionLoading, error: sessionError } = useAdminSession()
+  const { admin: currentAdmin, loading: sessionLoading, error: sessionError, refresh: refreshSession } = useAdminSession()
   const isSuperAdmin = currentAdmin?.is_super_admin === true
   const [admins, setAdmins] = useState<Admin[]>([])
   const [loading, setLoading] = useState(true)
@@ -104,6 +107,12 @@ export default function AdminUsers() {
   const [changingStatus, setChangingStatus] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<Admin | null>(null)
   const [deleting, setDeleting] = useState(false)
+  const [profileTarget, setProfileTarget] = useState<Admin | null>(null)
+  const [profileUsername, setProfileUsername] = useState('')
+  const [profileNickName, setProfileNickName] = useState('')
+  const [profileAvatarUrl, setProfileAvatarUrl] = useState('')
+  const [profileSaving, setProfileSaving] = useState(false)
+  const [profileUploading, setProfileUploading] = useState(false)
   const runLatest = useLatestRequest()
 
   const load = useCallback(async () => {
@@ -161,6 +170,39 @@ export default function AdminUsers() {
     }
     finally {
       setCreating(false)
+    }
+  }
+
+  function openProfileDialog(admin: Admin) {
+    setProfileTarget(admin)
+    setProfileUsername(admin.username)
+    setProfileNickName(admin.nick_name || admin.username)
+    setProfileAvatarUrl(admin.avatar_url)
+    setProfileUploading(false)
+  }
+
+  async function handleSaveProfile(event: FormEvent) {
+    event.preventDefault()
+    if (!profileTarget)
+      return
+    setProfileSaving(true)
+    try {
+      const result = await updateAdminUserProfile(profileTarget.id, {
+        username: profileUsername.trim(),
+        nick_name: profileNickName.trim(),
+        avatar_url: profileAvatarUrl.trim(),
+      })
+      setAdmins(previous => previous.map(admin => admin.id === result.admin.id ? result.admin : admin))
+      if (currentAdmin?.id === result.admin.id)
+        void refreshSession()
+      toast.success(`「${result.admin.nick_name}」的资料已更新`)
+      setProfileTarget(null)
+    }
+    catch (error) {
+      toast.error(error instanceof Error ? error.message : '资料保存失败')
+    }
+    finally {
+      setProfileSaving(false)
     }
   }
 
@@ -276,11 +318,11 @@ export default function AdminUsers() {
 
         <Card className="overflow-hidden">
           <div className="overflow-x-auto">
-            <Table className="min-w-[760px]">
+            <Table className="min-w-[960px]">
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-[80px]">ID</TableHead>
-                  <TableHead>用户名</TableHead>
+                  <TableHead>管理员</TableHead>
                   <TableHead>账号权限</TableHead>
                   <TableHead>状态</TableHead>
                   <TableHead>创建时间</TableHead>
@@ -299,7 +341,21 @@ export default function AdminUsers() {
                   : admins.map(admin => (
                       <TableRow key={admin.id}>
                         <TableCell className="text-muted-foreground">{admin.id}</TableCell>
-                        <TableCell className="font-medium">{admin.username}</TableCell>
+                        <TableCell>
+                          <div className="flex items-center gap-3">
+                            <Avatar className="size-9 border">
+                              <AvatarImage src={admin.avatar_url || undefined} alt={admin.nick_name || admin.username} className="object-cover" />
+                              <AvatarFallback><UserRound className="h-4 w-4 text-muted-foreground" /></AvatarFallback>
+                            </Avatar>
+                            <div className="min-w-0">
+                              <div className="truncate font-medium">{admin.nick_name || admin.username}</div>
+                              <div className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
+                                @
+                                {admin.username}
+                              </div>
+                            </div>
+                          </div>
+                        </TableCell>
                         <TableCell>
                           {admin.is_super_admin
                             ? (
@@ -318,6 +374,10 @@ export default function AdminUsers() {
                         <TableCell className="text-muted-foreground">{fmtTime(admin.created_at)}</TableCell>
                         <TableCell>
                           <div className="flex justify-end gap-1">
+                            <Button variant="ghost" size="sm" onClick={() => openProfileDialog(admin)}>
+                              <Pencil className="mr-1 h-4 w-4" />
+                              编辑资料
+                            </Button>
                             <Button variant="ghost" size="sm" onClick={() => openResetDialog(admin)}>
                               <KeyRound className="mr-1 h-4 w-4" />
                               重置密码
@@ -370,6 +430,49 @@ export default function AdminUsers() {
           </div>
         </Card>
       </main>
+
+      <Dialog
+        open={!!profileTarget}
+        onOpenChange={open => !open && !profileSaving && !profileUploading && setProfileTarget(null)}
+      >
+        <DialogContent className="max-h-[90dvh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>编辑管理员资料</DialogTitle>
+            <DialogDescription>
+              修改登录名称、昵称和头像；保存后立即同步到列表与当前账号信息。
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSaveProfile} className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="edit-admin-username">登录名称</Label>
+              <Input
+                id="edit-admin-username"
+                value={profileUsername}
+                disabled={profileTarget?.is_super_admin || profileSaving}
+                onChange={event => setProfileUsername(event.target.value)}
+                placeholder="3~32 位，以字母开头"
+                required
+              />
+              <p className="text-xs text-muted-foreground">
+                {profileTarget?.is_super_admin ? '主管理员登录名固定为 admin。' : '修改后需使用新登录名称登录，当前会话不受影响。'}
+              </p>
+            </div>
+            <ProfileFormFields
+              idPrefix="edit-admin-profile"
+              nickName={profileNickName}
+              avatarUrl={profileAvatarUrl}
+              disabled={profileSaving}
+              onNickNameChange={setProfileNickName}
+              onAvatarUrlChange={setProfileAvatarUrl}
+              onUploadingChange={setProfileUploading}
+            />
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={profileSaving || profileUploading} onClick={() => setProfileTarget(null)}>取消</Button>
+              <Button type="submit" disabled={profileSaving || profileUploading}>{profileSaving ? '保存中…' : '保存资料'}</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={createOpen} onOpenChange={open => !creating && setCreateOpen(open)}>
         <DialogContent>

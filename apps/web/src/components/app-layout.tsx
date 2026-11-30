@@ -1,3 +1,4 @@
+import type { Admin } from '@weshop/shared'
 import type { LucideIcon } from 'lucide-react'
 import { Link, Outlet, useLocation, useNavigate } from '@tanstack/react-router'
 import {
@@ -13,12 +14,14 @@ import {
   ShieldCheck,
   Tags,
   Truck,
+  UserRound,
   Users,
   X,
 } from 'lucide-react'
 import { useState } from 'react'
 import { AdminSessionProvider } from '@/components/admin-session-provider'
 import { ThemeToggle } from '@/components/theme-toggle'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import {
   Drawer,
@@ -34,6 +37,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { useAdminSession } from '@/lib/admin-session'
@@ -173,7 +177,68 @@ function DesktopNavigation({ pathname, isSuperAdmin }: { pathname: string, isSup
   )
 }
 
-function MobileNavigation({ pathname, onLogout, isSuperAdmin }: { pathname: string, onLogout: () => void, isSuperAdmin: boolean }) {
+function AccountSummary({ admin }: { admin: Admin }) {
+  return (
+    <div className="flex min-w-0 items-center gap-3">
+      <Avatar className="size-9 border bg-primary/10 text-primary">
+        <AvatarImage src={admin.avatar_url || undefined} alt={admin.nick_name || admin.username} className="object-cover" />
+        <AvatarFallback><UserRound className="h-4 w-4" aria-hidden="true" /></AvatarFallback>
+      </Avatar>
+      <span className="min-w-0">
+        <span className="block truncate text-sm font-medium">{admin.nick_name || admin.username}</span>
+        <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+          {admin.username}
+          {' · '}
+          {admin.is_super_admin ? '主管理员' : '普通管理员'}
+          {' · '}
+          {admin.status === 'disabled' ? '已禁用' : '账号正常'}
+        </span>
+      </span>
+    </div>
+  )
+}
+
+function DesktopAccountMenu({ admin, onLogout }: { admin: Admin, onLogout: () => void }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="group max-w-40 gap-1.5"
+          aria-label={`当前登录账号：${admin.nick_name || admin.username}（${admin.username}）`}
+        >
+          <Avatar className="size-5 border">
+            <AvatarImage src={admin.avatar_url || undefined} alt="" className="object-cover" />
+            <AvatarFallback><UserRound className="h-3 w-3" aria-hidden="true" /></AvatarFallback>
+          </Avatar>
+          <span className="truncate">{admin.nick_name || admin.username}</span>
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60 transition-transform group-data-[state=open]:rotate-180" aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" sideOffset={10} className="w-64 p-2">
+        <div className="px-2 py-2">
+          <p className="mb-2 text-xs text-muted-foreground">当前登录账号</p>
+          <AccountSummary admin={admin} />
+        </div>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem asChild className="cursor-pointer">
+          <Link to="/change-password">
+            <KeyRound className="h-4 w-4" aria-hidden="true" />
+            修改密码
+          </Link>
+        </DropdownMenuItem>
+        <DropdownMenuItem variant="destructive" className="cursor-pointer" onSelect={onLogout}>
+          <LogOut className="h-4 w-4" aria-hidden="true" />
+          退出登录
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+function MobileNavigation({ pathname, onLogout, admin }: { pathname: string, onLogout: () => void, admin: Admin | null }) {
+  const isSuperAdmin = admin?.is_super_admin === true
   const [open, setOpen] = useState(false)
 
   return (
@@ -232,6 +297,12 @@ function MobileNavigation({ pathname, onLogout, isSuperAdmin }: { pathname: stri
         </nav>
 
         <DrawerFooter className="border-t bg-background">
+          {admin && (
+            <div className="mb-1 rounded-lg bg-muted/60 px-3 py-3">
+              <p className="mb-2 text-xs text-muted-foreground">当前登录账号</p>
+              <AccountSummary admin={admin} />
+            </div>
+          )}
           <Button variant="outline" asChild>
             <Link to="/change-password" onClick={() => setOpen(false)}>
               <KeyRound className="mr-2 h-4 w-4" aria-hidden="true" />
@@ -291,20 +362,13 @@ function AppLayoutContent() {
           <DesktopNavigation pathname={pathname} isSuperAdmin={isSuperAdmin} />
 
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
-            <div className="hidden items-center gap-1.5 xl:flex">
-              <Button variant="ghost" size="sm" asChild>
-                <Link to="/change-password" aria-label="修改密码" title="修改密码">
-                  <KeyRound className="mr-1 h-4 w-4" aria-hidden="true" />
-                  修改密码
-                </Link>
-              </Button>
-              <Button variant="ghost" size="sm" onClick={logout}>
-                <LogOut className="mr-1 h-4 w-4" aria-hidden="true" />
-                退出登录
-              </Button>
-            </div>
+            {admin && (
+              <div className="hidden xl:block">
+                <DesktopAccountMenu admin={admin} onLogout={logout} />
+              </div>
+            )}
             <ThemeToggle />
-            <MobileNavigation pathname={pathname} onLogout={logout} isSuperAdmin={isSuperAdmin} />
+            <MobileNavigation pathname={pathname} onLogout={logout} admin={admin} />
           </div>
         </div>
       </header>

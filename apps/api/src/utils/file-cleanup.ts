@@ -8,10 +8,11 @@ const IO_BATCH_SIZE = 16
 const localUpload = { startsWith: '/uploads/' }
 
 async function getUploadReferences(): Promise<Set<string>> {
-  const [images, skus, users, orderItems, settings, defaults] = await Promise.all([
+  const [images, skus, users, admins, orderItems, settings, defaults] = await Promise.all([
     getDb().productImage.findMany({ where: { url: localUpload }, select: { url: true } }),
     getDb().productSku.findMany({ where: { image: localUpload }, select: { image: true } }),
     getDb().user.findMany({ where: { avatar_url: localUpload }, select: { avatar_url: true } }),
+    getDb().admin.findMany({ where: { avatar_url: localUpload }, select: { avatar_url: true } }),
     getDb().orderItem.findMany({ where: { product_image: localUpload }, select: { product_image: true } }),
     getDb().systemSetting.findMany({
       where: { key: { in: ['site_logo_url', 'site_favicon_url'] }, value: localUpload },
@@ -26,6 +27,7 @@ async function getUploadReferences(): Promise<Set<string>> {
     ...images.map((row) => row.url),
     ...skus.map((row) => row.image),
     ...users.map((row) => row.avatar_url),
+    ...admins.map((row) => row.avatar_url),
     ...orderItems.map((row) => row.product_image),
     ...settings.map((row) => row.value),
     ...defaults.map((row) => row.value),

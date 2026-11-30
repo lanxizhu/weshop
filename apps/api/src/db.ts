@@ -201,6 +201,8 @@ export async function upsertUserByOpenid(
 const adminPublicSelect = {
   id: true,
   username: true,
+  nick_name: true,
+  avatar_url: true,
   status: true,
   is_super_admin: true,
   created_at: true,
@@ -248,6 +250,18 @@ export async function updateAdminPassword(id: EntityId, passwordHash: string): P
   })
 }
 
+export async function updateAdminProfile(
+  id: EntityId,
+  profile: Pick<Admin, 'username' | 'nick_name' | 'avatar_url'>,
+): Promise<Admin> {
+  const admin = await getDb().admin.update({
+    where: { id: entityId(id) },
+    data: { ...profile, updated_at: databaseNow() },
+    select: adminPublicSelect,
+  })
+  return toApi(admin) as Admin
+}
+
 export async function updateAdminStatus(id: EntityId, status: Admin['status']): Promise<void> {
   await getDb().admin.update({
     where: { id: entityId(id) },
@@ -266,7 +280,7 @@ export async function deleteAdmin(id: EntityId): Promise<void> {
 
 export async function createAdmin(username: string, passwordHash: string, isSuperAdmin = false): Promise<Admin> {
   const admin = await getDb().admin.create({
-    data: { username, password_hash: passwordHash, is_super_admin: isSuperAdmin },
+    data: { username, nick_name: username, avatar_url: '', password_hash: passwordHash, is_super_admin: isSuperAdmin },
     select: adminPublicSelect,
   })
   return toApi(admin) as Admin

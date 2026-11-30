@@ -6,6 +6,7 @@ import type {
   AdminOrder,
   AdminOrderListParams,
   AdminOrderListResult,
+  AdminProfileInput,
   AdminShipment,
   AdminShipmentListParams,
   AdminShipmentListResult,
@@ -19,6 +20,7 @@ import type {
   ProductListParams,
   ProductListResult,
   ProductStats,
+  ProfileInput,
   ShipmentInput,
   ShippingIntegration,
   ShippingIntegrationInput,
@@ -275,6 +277,10 @@ export function createAdminUser(input: AdminCreateInput) {
   return request<{ admin: Admin }>('/admin/users', { method: 'POST', data: input })
 }
 
+export function updateAdminUserProfile(id: number, input: AdminProfileInput) {
+  return request<{ admin: Admin }>(`/admin/users/${id}/profile`, { method: 'PUT', data: input })
+}
+
 /** 重置当前主账号密码时，服务端会返回新令牌以维持当前会话 */
 export function resetAdminUserPassword(id: number, password: string) {
   return request<{ admin: Admin, token?: string }>(`/admin/users/${id}/password`, {
@@ -487,6 +493,11 @@ export function fetchUserOrders(id: number, params: { page: number, pageSize: nu
   return request<{ orders: Order[], total: number, page: number, pageSize: number }>(
     `/users/${id}/orders?page=${params.page}&pageSize=${params.pageSize}`,
   )
+}
+
+/** 管理端修改用户昵称与头像 */
+export function updateUserProfile(id: number, input: ProfileInput) {
+  return request<{ user: User }>(`/users/${id}/profile`, { method: 'PUT', data: input })
 }
 
 /** 禁用 / 恢复用户账号 */

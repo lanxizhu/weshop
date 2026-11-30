@@ -813,7 +813,7 @@ export default function Home() {
           <AlertDialogHeader>
             <AlertDialogTitle>清理未使用的图片？</AlertDialogTitle>
             <AlertDialogDescription>
-              将扫描上传目录，删除所有未被商品、规格或用户头像引用的图片文件，此操作无法撤销。
+              将扫描上传目录，删除所有未被商品、规格、管理员或用户头像引用的图片文件，此操作无法撤销。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

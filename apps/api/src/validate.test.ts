@@ -3,6 +3,7 @@ import {
   validateAddress,
   validateAdminCreate,
   validateAdminPassword,
+  validateAdminProfile,
   validateAdminStatus,
   validateCartAdd,
   validateCartQuantity,
@@ -122,6 +123,11 @@ describe('后台账号请求校验', () => {
       password: 'admin123',
     })
     expect(validateAdminPassword({ password: 'newpass123' }).errors).toBeUndefined()
+    expect(validateAdminProfile({ username: ' operator_01 ', nick_name: ' 运营 ', avatar_url: ' /uploads/a.png ' }).value).toEqual({
+      username: 'operator_01',
+      nick_name: '运营',
+      avatar_url: '/uploads/a.png',
+    })
     expect(validateAdminStatus({ status: 'disabled' }).value).toEqual({ status: 'disabled' })
   })
 
@@ -132,6 +138,10 @@ describe('后台账号请求校验', () => {
       )
     }
     expect(validateAdminCreate({ username: 'operator', password: 'short' }).errors).toContain('新密码长度不能少于 8 位')
+    expect(validateAdminProfile({ username: 'operator', nick_name: '', avatar_url: '' }).errors).toContain('昵称不能为空且不能超过 24 字')
+    expect(validateAdminProfile({ username: 'operator', nick_name: '运营', avatar_url: 'javascript:alert(1)' }).errors).toContain(
+      '头像地址必须是 http(s) 链接或 /uploads/ 路径'
+    )
     expect(validateAdminStatus({ status: 'unknown' }).errors).toContain('状态不合法')
   })
 })
