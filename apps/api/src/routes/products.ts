@@ -22,7 +22,7 @@ import {
 } from '../db.js'
 import type { Prisma } from '../generated/prisma/client.js'
 import { escapeCsvCell } from '../utils/csv.js'
-import { deleteLocalUploads } from '../utils/file-cleanup.js'
+import { deleteUploads } from '../utils/upload-cleanup.js'
 import { validateProduct, validateStockDelta } from '../validate.js'
 
 // 鉴权策略：GET 列表 / 详情对小程序公开但仅返回上架商品；有效管理员令牌可查看全部。
@@ -183,7 +183,7 @@ productsRouter.post('/batch-status', requireAdmin, async (req, res) => {
   res.json({ updated })
 })
 
-/** 收集商品占用的本地上传 URL（商品图 + 规格图），供删除后清理文件 */
+/** 收集商品占用的对象存储 URL（商品图 + 规格图），供删除后清理图片 */
 async function collectProductUploads(id: number | string): Promise<string[]> {
   return [...await getImages(id), ...(await getSkus(id)).map((sku) => sku.image)].filter((url) => url.startsWith('/uploads/'))
 }
@@ -201,7 +201,7 @@ productsRouter.post('/batch-delete', requireAdmin, async (req, res) => {
     for (const id of ids) count += (await getDb().product.deleteMany({ where: { id: entityId(Number(id)) } })).count
     return count
   })
-  await deleteLocalUploads(imageUrls)
+  await deleteUploads(imageUrls)
   res.json({ deleted })
 })
 
@@ -354,7 +354,7 @@ productsRouter.put('/:id', requireAdmin, async (req, res) => {
     return removed
   })
   const removedImages = oldImages.filter((url) => !value.images.includes(url))
-  await deleteLocalUploads([...removedImages, ...removedSkuImages])
+  await deleteUploads([...removedImages, ...removedSkuImages])
   res.json({ product: await getProduct(productId) })
 })
 
@@ -432,6 +432,6 @@ productsRouter.delete('/:id', requireAdmin, async (req, res) => {
   const imageUrls = await collectProductUploads(req.params.id)
   const result = await getDb().product.deleteMany({ where: { id: entityId(req.params.id) } })
   if (result.count === 0) return res.status(404).json({ errors: ['商品不存在'] })
-  await deleteLocalUploads(imageUrls)
+  await deleteUploads(imageUrls)
   res.json({ ok: true })
 })

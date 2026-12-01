@@ -44,14 +44,14 @@ export default function Mine() {
     }
   }
 
-  /** 微信头像选择 → 上传到服务端 → 保存资料 */
+  /** 微信头像选择 → 上传到头像分类 → 保存资料 */
   async function handleChooseAvatar(e: { detail: { avatarUrl: string } }) {
     const tempPath = e.detail.avatarUrl
     if (!tempPath)
       return
     Taro.showLoading({ title: '上传头像中', mask: true })
     try {
-      const { url } = await uploadFile<{ url?: string }>('/uploads', tempPath)
+      const { url } = await uploadFile<{ url?: string }>('/uploads/avatar', tempPath)
       if (!url)
         throw new Error('头像上传失败')
       setUser(await updateProfile({ avatar_url: url }))

@@ -27,13 +27,13 @@ overrides:
   "esbuild": "0.28.2"
   "webpack": "5.104.1"
   "webpack-dev-server": "5.2.6"
-  "webpack-dev-server>webpack-dev-middleware": "7.4.5"
+  "webpack-dev-server>webpack-dev-middleware": "7.4.6"
   "selfsigned>node-forge": "1.4.1"
   "sockjs>uuid": "11.1.1"
   "eslint>minimatch": "11.0.1"
   "@eslint/config-array>minimatch": "11.0.1"
   "@typescript-eslint/typescript-estree>minimatch": "11.0.1"
-  "stylus>glob": "14.0.2"
+  "stylus>glob": "14.0.6"
   "follow-redirects": "1.16.2"
   "joi": "17.13.9"
   "qs": "6.16.1"
@@ -41,6 +41,9 @@ overrides:
   "postcss-selector-parser": "6.1.5"
   "katex": "0.18.2"
   "effect": "3.22.1"
+  "cross-spawn": "7.1.0"
+  "query-string>decode-uri-component": "0.5.1"
+  "minio>stream-json": "3.7.0"
 
 # 这些库未把 @types/react 声明为 peer/dep，类型解析会落到 .pnpm 提升区的 React 18 类型上，
 # 与 web 端的 React 19 类型冲突。显式补 peer 声明，让它们跟随使用方（web）的 @types/react@19。
@@ -61,3 +64,7 @@ packageExtensions:
 permissions:
   '@tanstack/react-router':
     skills: true
+
+# stream-json 3.7 在大小写敏感文件系统使用小写文件名，修正 MinIO 的 ESM/CJS 子路径引用
+patchedDependencies:
+  minio@8.0.7: patches/minio@8.0.7.patch

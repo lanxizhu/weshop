@@ -52,7 +52,11 @@ describe('登录态清理与购物车角标', () => {
     setCartBadge(6)
     taro.uploadFile.mockResolvedValue({ statusCode: 401, data: '{}' } as Taro.uploadFile.SuccessCallbackResult)
 
-    await expect(uploadFile('/uploads', '/tmp/avatar.png')).rejects.toThrow('请先登录')
+    await expect(uploadFile('/uploads/avatar', '/tmp/avatar.png')).rejects.toThrow('请先登录')
+    expect(taro.uploadFile).toHaveBeenCalledWith(expect.objectContaining({
+      url: 'http://api.test/api/uploads/avatar',
+      filePath: '/tmp/avatar.png',
+    }))
     expect(taro.removeStorageSync).toHaveBeenCalledWith(TOKEN_KEY)
     expect(taro.removeStorageSync).toHaveBeenCalledWith(USER_KEY)
     expect(getTabbarState().cartCount).toBe(0)

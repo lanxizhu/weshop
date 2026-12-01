@@ -2,7 +2,9 @@ import { createApp } from './app.js'
 import { ORDER_SWEEP_INTERVAL_SECONDS, PORT } from './config.js'
 import { logger } from './logger.js'
 import { closeExpiredOrders } from './routes/orders.js'
+import { initializeUploadStorage } from './services/upload-storage.js'
 
+await initializeUploadStorage()
 const app = createApp()
 let sweeping = false
 

@@ -1,7 +1,7 @@
 import type { UserListItem } from '@weshop/shared'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fetchUsers, onServerRecover, updateUserProfile } from '@/lib/api'
+import { fetchUsers, onServerRecover, updateUserProfile, uploadImage } from '@/lib/api'
 import Users from './Users'
 
 vi.mock('@/lib/api', () => ({
@@ -39,14 +39,18 @@ beforeEach(() => {
 })
 
 describe('小程序用户资料管理', () => {
-  it('修改昵称和头像后同步列表', async () => {
+  it('上传头像并修改昵称后同步列表', async () => {
     const updated = { ...USER, nick_name: '新昵称', avatar_url: '/uploads/user-avatar.png' }
     vi.mocked(updateUserProfile).mockResolvedValue({ user: updated })
+    vi.mocked(uploadImage).mockResolvedValue('/uploads/user-avatar.png')
 
     render(<Users />)
     fireEvent.click(await screen.findByRole('button', { name: '编辑资料' }))
+    const file = new File(['png'], 'avatar.png', { type: 'image/png' })
+    fireEvent.change(document.getElementById('edit-user-profile-avatar-file')!, { target: { files: [file] } })
+    await waitFor(() => expect(uploadImage).toHaveBeenCalledWith(file, 'avatar'))
+    await waitFor(() => expect(screen.getByLabelText('头像')).toHaveValue('/uploads/user-avatar.png'))
     fireEvent.change(screen.getByLabelText('昵称'), { target: { value: ' 新昵称 ' } })
-    fireEvent.change(screen.getByLabelText('头像'), { target: { value: ' /uploads/user-avatar.png ' } })
     fireEvent.click(screen.getByRole('button', { name: '保存资料' }))
 
     await waitFor(() => expect(updateUserProfile).toHaveBeenCalledWith(1, {

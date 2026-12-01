@@ -1,7 +1,7 @@
 # WeShop 部署编排
 #
-# 默认启动：web（管理后台，宿主机 8080 端口） + api（Express） + mysql（8.4）。
-# MySQL 持久化到 mysql-data，上传文件持久化到 api-data；生产仅支持 MySQL。
+# 默认启动：web（管理后台，宿主机 8080 端口） + api（Express） + mysql（8.4） + minio。
+# MySQL 持久化到 mysql-data，图片按业务分桶持久化到 minio-data；生产仅支持 MySQL。
 # Ktor 演示服务不默认启动，需要时用：
 #   docker compose --profile ktor up -d --build
 #
@@ -19,13 +19,19 @@ services:
     restart: unless-stopped
     environment:
       API_PORT: 7101
-      API_DATA_DIR: /data
       API_MYSQL_HOST: ${API_MYSQL_HOST:-mysql}
       API_MYSQL_PORT: ${API_MYSQL_PORT:-3306}
       API_MYSQL_DATABASE: ${API_MYSQL_DATABASE:-weshop}
       API_MYSQL_USER: ${API_MYSQL_USER:-weshop}
       API_MYSQL_PASSWORD: ${API_MYSQL_PASSWORD:?请在 .env 中设置 API_MYSQL_PASSWORD（独立强口令）}
       API_MYSQL_CONNECTION_LIMIT: ${API_MYSQL_CONNECTION_LIMIT:-10}
+      API_MINIO_ENDPOINT: ${API_MINIO_ENDPOINT:-minio}
+      API_MINIO_PORT: ${API_MINIO_PORT:-9000}
+      API_MINIO_USE_SSL: ${API_MINIO_USE_SSL:-false}
+      API_MINIO_ACCESS_KEY: ${API_MINIO_ACCESS_KEY:-${MINIO_ROOT_USER:?请在 .env 中设置 MINIO_ROOT_USER}}
+      API_MINIO_SECRET_KEY: ${API_MINIO_SECRET_KEY:-${MINIO_ROOT_PASSWORD:?请在 .env 中设置 MINIO_ROOT_PASSWORD（独立强口令）}}
+      API_MINIO_BUCKET_PREFIX: ${API_MINIO_BUCKET_PREFIX:-weshop}
+      API_UPLOAD_ORPHAN_MIN_AGE_SECONDS: ${API_UPLOAD_ORPHAN_MIN_AGE_SECONDS:-86400}
       API_ORDER_TIMEOUT_SECONDS: ${API_ORDER_TIMEOUT_SECONDS:-900}
       API_ORDER_SWEEP_INTERVAL_SECONDS: ${API_ORDER_SWEEP_INTERVAL_SECONDS:-30}
       API_LOG_MAX_BYTES: ${API_LOG_MAX_BYTES:-5242880}
@@ -40,12 +46,12 @@ services:
       # 可选快递100实时轨迹凭证；后台仅显示是否已配置，不返回原值
       KUAIDI100_CUSTOMER: ${KUAIDI100_CUSTOMER:-}
       KUAIDI100_KEY: ${KUAIDI100_KEY:-}
-    volumes:
-      - api-data:/data
     expose:
       - "7101"
     depends_on:
       mysql:
+        condition: service_healthy
+      minio:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:7101/api/healthy"]
@@ -64,6 +70,28 @@ services:
     depends_on:
       api:
         condition: service_healthy
+
+  minio:
+    # Docker Hub 旧 MinIO 镜像已不可用，固定已实测的 Chainguard 镜像 digest
+    image: cgr.dev/chainguard/minio@sha256:fdbc0d5b977a24ad86a8525f49c6bec64fe869742f92b9009957e67f80729ae4
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?请在 .env 中设置 MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?请在 .env 中设置 MINIO_ROOT_PASSWORD（独立强口令）}
+      API_MINIO_BUCKET_PREFIX: ${API_MINIO_BUCKET_PREFIX:-weshop}
+    volumes:
+      - minio-data:/data
+    # 仅绑定宿主机回环地址，便于本机开发和管理；公网只开放 Web/API 同源入口
+    ports:
+      - "127.0.0.1:${MINIO_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
 
   mysql:
     image: mysql:8.4
@@ -96,5 +124,5 @@ services:
       - "${KTOR_PORT:-8081}:8080"
 
 volumes:
-  api-data:
+  minio-data:
   mysql-data:

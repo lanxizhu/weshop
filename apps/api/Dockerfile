@@ -13,6 +13,7 @@ WORKDIR /app
 
 # 先拷贝清单文件，最大化利用 Docker 层缓存
 COPY pnpm-workspace.yaml pnpm-lock.yaml package.json .npmrc ./
+COPY patches patches
 COPY packages/shared/package.json packages/shared/package.json
 COPY packages/eslint-config/package.json packages/eslint-config/package.json
 COPY apps/api/package.json apps/api/package.json
@@ -35,14 +36,11 @@ FROM base AS runtime
 WORKDIR /app
 COPY --from=build /prod/api /app
 
-# 兼容宿主机 0600 文件权限；仅数据与日志目录交由 node 写入
-RUN chmod -R a+rX /app && mkdir -p /data /app/logs && chown -R node:node /data /app/logs
+# 业务数据在 MySQL、图片在 MinIO；容器内仅日志目录可写
+RUN chmod -R a+rX /app && mkdir -p /app/logs && chown -R node:node /app/logs
 
 ENV NODE_ENV=production
 ENV API_PORT=7101
-# 上传目录挂到 volume，容器重建后图片不丢失；业务数据全部由 MySQL 持久化
-ENV API_DATA_DIR=/data
-VOLUME ["/data"]
 
 EXPOSE 7101
 

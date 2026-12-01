@@ -93,7 +93,7 @@ function ProductFormContent({ open, onOpenChange, initial, onSubmit }: Props) {
   async function handleFile(file: File) {
     setUploading(true)
     try {
-      const url = await uploadImage(file)
+      const url = await uploadImage(file, 'product')
       setImages(prev => [...prev, url])
       toast.success('图片已上传')
     }

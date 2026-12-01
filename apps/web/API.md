@@ -33,7 +33,7 @@ await createProduct({ name: '新商品', price: 99, stock: 10, category: '数码
 | `batchDeleteProducts(ids)` | `POST /api/products/batch-delete` | 批量删除（图片级联清理），返回 `{ deleted }` |
 | `duplicateProduct(id)` | `POST /api/products/:id/duplicate` | 复制商品：名称加「副本」，初始为下架状态，图片一并复制 |
 | `deleteProduct(id)` | `DELETE /api/products/:id` | 删除 |
-| `uploadImage(file)` | `POST /api/uploads` | 上传单张图片（≤5MB），返回 `/uploads/...` 路径 |
+| `uploadImage(file, type)` | `POST /api/uploads/:type` | 上传单张图片（≤5MB）；`product` 用于商品/规格图，`avatar` 用于头像，`settings` 用于站点图；返回对应 `/uploads/<type>/...` 路径 |
 | `downloadProductsCsv(params)` | `GET /api/products/export.csv` | 导出 CSV（带 BOM，Excel 不乱码）；接口需管理员令牌，该函数走 axios blob 下载（自动带 Authorization，重试生效）；支持列表同款过滤参数，不分页（上限 5000 条） |
 
 ### 分类
@@ -67,7 +67,7 @@ await createProduct({ name: '新商品', price: 99, stock: 10, category: '数码
 | `setAdminUserStatus(id, status)` | `PATCH /api/admin/users/:id/status` | `normal` / `disabled`；状态变更吊销旧令牌，主管理员不可禁用 |
 | `deleteAdminUser(id)` | `DELETE /api/admin/users/:id` | 删除普通后台账号，主管理员不可删除 |
 
-需管理员令牌的接口：`/api/admin/**` 全部、商品/分类全部写操作（POST/PUT/PATCH/DELETE）、`GET /api/stats`、`GET /api/users`、`GET /api/products/export.csv`。其中 `/api/admin/users/**` 还要求数据库中的 `is_super_admin=true`，普通后台账号返回 403；前端“后台用户”菜单和页面使用同一服务端权限字段，不仅依赖隐藏菜单。保持公开：`GET /api/products`、`GET /api/categories`（小程序 C 端在用）。`POST /api/uploads` 用户或管理员令牌皆可（小程序头像上传共用）。
+需管理员令牌的接口：`/api/admin/**` 全部、商品/分类全部写操作（POST/PUT/PATCH/DELETE）、`GET /api/stats`、`GET /api/users`、`GET /api/products/export.csv`。其中 `/api/admin/users/**` 还要求数据库中的 `is_super_admin=true`，普通后台账号返回 403；前端“后台用户”菜单和页面使用同一服务端权限字段，不仅依赖隐藏菜单。保持公开：`GET /api/products`、`GET /api/categories`（小程序 C 端在用）和 `GET /uploads/:type/:objectName`（API 从私有 MinIO 桶读取）。`POST /api/uploads/avatar` 允许用户或管理员令牌，`POST /api/uploads/product` 与 `POST /api/uploads/settings` 仅允许管理员令牌。
 
 ### 登录鉴权（小程序端）
 
@@ -128,7 +128,7 @@ Content-Type: application/json
       "price": 199,
       "stock": 50,
       "status": "on",
-      "image": "/uploads/xxx.png",
+      "image": "/uploads/product/xxx.png",
       "subtotal": 398,
       "invalid": false
     }
@@ -210,7 +210,7 @@ pending（待支付）─ pay ──→ paid（待发货）─ ship(管理端) �
         "order_id": 8,
         "product_id": 1,
         "product_name": "无线耳机",
-        "product_image": "/uploads/xxx.png",
+        "product_image": "/uploads/product/xxx.png",
         "price": 199,
         "quantity": 2,
         "created_at": "2026-10-20 10:30:00"
@@ -286,7 +286,7 @@ Content-Type: application/json
           "order_id": 8,
           "product_id": 1,
           "product_name": "无线耳机",
-          "product_image": "/uploads/xxx.png",
+          "product_image": "/uploads/product/xxx.png",
           "price": 199,
           "quantity": 2,
           "created_at": "2026-10-20 10:30:00"
@@ -352,7 +352,7 @@ Content-Type: application/json
     { "status": "paid", "count": 2, "amount": 398 }
   ],
   "topProducts": [
-    { "product_id": 1, "product_name": "无线耳机", "product_image": "/uploads/xxx.png", "quantity": 12, "revenue": 2388 }
+    { "product_id": 1, "product_name": "无线耳机", "product_image": "/uploads/product/xxx.png", "quantity": 12, "revenue": 2388 }
   ],
   "categorySales": [
     { "category": "数码配件", "quantity": 20, "revenue": 5600 }
@@ -449,10 +449,10 @@ export function fetchSomething(id: number) {
 }
 
 // 上传等非 JSON 请求使用 executeWithRetry 包裹；非 GET 不会自动重试：
-export function uploadFile(file: File) {
+export function uploadFile(file: File, type: 'avatar' | 'product' | 'settings') {
   const fd = new FormData()
   fd.append('file', file)
-  const config = { method: 'POST', url: '/uploads', data: fd }
+  const config = { method: 'POST', url: `/uploads/${type}`, data: fd }
   return executeWithRetry(config, async () => {
     const res = await http.request<{ url: string }>(config)
     return res.data.url

@@ -1,8 +1,19 @@
+import type { RequestHandler } from 'express'
 import { Router } from 'express'
 import multer from 'multer'
-import { promises as fs } from 'node:fs'
-import { requireAnyAuth } from '../auth.js'
-import { UPLOAD_DIR } from '../config.js'
+import { randomUUID } from 'node:crypto'
+import { promises as fs, createReadStream } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { pipeline } from 'node:stream/promises'
+import { requireAdmin, requireAnyAuth } from '../auth.js'
+import { logger } from '../logger.js'
+import {
+  getUpload,
+  isMissingUploadError,
+  isUploadType,
+  putUpload,
+} from '../services/upload-storage.js'
+import type { UploadType } from '../services/upload-storage.js'
 import { hasMatchingImageSignature } from '../utils/image-sniff.js'
 
 const ALLOWED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'])
@@ -15,11 +26,10 @@ const EXT_BY_MIME: Record<string, string> = {
 }
 
 const upload = multer({
+  // 临时文件只用于文件头校验和流式上传，绝不作为图片持久化目录
   storage: multer.diskStorage({
-    destination: UPLOAD_DIR,
-    filename: (_req, file, cb) => {
-      cb(null, `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${EXT_BY_MIME[file.mimetype] ?? ''}`)
-    },
+    destination: tmpdir(),
+    filename: (_req, _file, cb) => cb(null, `weshop-${randomUUID()}`),
   }),
   limits: { fileSize: 5 * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, cb) => {
@@ -45,24 +55,73 @@ async function hasValidImageContent(filePath: string, mimeType: string): Promise
   }
 }
 
+function uploadImage(type: UploadType): RequestHandler {
+  return (req, res, next) => {
+    upload.single('file')(req, res, (err: unknown) => {
+      if (err) {
+        const e = err as { code?: string; message?: string }
+        const msg = e.code === 'LIMIT_FILE_SIZE' ? '图片不能超过 5MB' : (e.message ?? '上传失败')
+        return res.status(400).json({ errors: [msg] })
+      }
+      if (!req.file) return res.status(400).json({ errors: ['未收到文件'] })
+      const file = req.file
+      void (async () => {
+        try {
+          if (!(await hasValidImageContent(file.path, file.mimetype))) {
+            return res.status(400).json({ errors: ['图片内容与声明格式不符或文件已损坏'] })
+          }
+          const objectName = `${randomUUID()}${EXT_BY_MIME[file.mimetype]}`
+          const url = await putUpload(type, objectName, createReadStream(file.path), file.size, file.mimetype)
+          return res.status(201).json({ url })
+        }
+        finally {
+          await fs.rm(file.path, { force: true }).catch((error: unknown) => {
+            logger.warn('删除上传临时文件失败', { error: String(error) })
+          })
+        }
+      })().catch(next)
+    })
+  }
+}
+
 export const uploadsRouter = Router()
 
-/** 上传单张图片（multipart 字段名 file）；除 MIME 外还校验文件头，失败立即删除临时文件 */
-uploadsRouter.post('/', requireAnyAuth, (req, res, next) => {
-  upload.single('file')(req, res, (err: unknown) => {
-    if (err) {
-      const e = err as { code?: string; message?: string }
-      const msg = e.code === 'LIMIT_FILE_SIZE' ? '图片不能超过 5MB' : (e.message ?? '上传失败')
-      return res.status(400).json({ errors: [msg] })
+/** 头像允许买家或管理员上传；商品与站点图片仅允许管理员上传 */
+uploadsRouter.post('/avatar', requireAnyAuth, uploadImage('avatar'))
+uploadsRouter.post('/product', requireAdmin, uploadImage('product'))
+uploadsRouter.post('/settings', requireAdmin, uploadImage('settings'))
+
+export const uploadsContentRouter = Router()
+
+/** 从私有 MinIO 桶读取图片，保持现有 Web / 小程序的同源相对 URL 约定 */
+uploadsContentRouter.get('/:type/:objectName', async (req, res, next) => {
+  if (!isUploadType(req.params.type)) return res.status(404).json({ errors: ['图片不存在'] })
+  try {
+    const result = await getUpload(req.params.type, req.params.objectName)
+    if (!result) return res.status(404).json({ errors: ['图片不存在'] })
+    const { stream, stat } = result
+    const contentTypeEntry = Object.entries(stat.metaData).find(([key]) => key.toLowerCase() === 'content-type')
+    res.status(200)
+    res.set({
+      'Content-Type': String(contentTypeEntry?.[1] ?? 'application/octet-stream'),
+      'Content-Length': stat.size,
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'ETag': `"${stat.etag.replaceAll('"', '')}"`,
+      'Last-Modified': stat.lastModified.toUTCString(),
+    })
+    try {
+      await pipeline(stream, res)
     }
-    if (!req.file) return res.status(400).json({ errors: ['未收到文件'] })
-    const file = req.file
-    void (async () => {
-      if (!(await hasValidImageContent(file.path, file.mimetype))) {
-        await fs.rm(file.path, { force: true })
-        return res.status(400).json({ errors: ['图片内容与声明格式不符或文件已损坏'] })
+    catch (error) {
+      if (res.headersSent) {
+        res.destroy()
+        return
       }
-      return res.status(201).json({ url: `/uploads/${file.filename}` })
-    })().catch(next)
-  })
+      throw error
+    }
+  }
+  catch (error) {
+    if (isMissingUploadError(error)) return res.status(404).json({ errors: ['图片不存在'] })
+    next(error)
+  }
 })

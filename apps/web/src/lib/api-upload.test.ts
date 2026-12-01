@@ -8,11 +8,15 @@ afterEach(() => {
 })
 
 describe('uploadImage', () => {
-  it('以 multipart FormData 发送文件，而不是 JSON 序列化', async () => {
+  it.each(['avatar', 'product', 'settings'] as const)('以 multipart FormData 向 /uploads/%s 上传文件', async (type) => {
     let requestData: unknown
+    let requestMethod: string | undefined
+    let requestUrl: string | undefined
     let contentType = ''
     http.defaults.adapter = async (config) => {
       requestData = config.data
+      requestMethod = config.method
+      requestUrl = config.url
       contentType = String(config.headers?.get('Content-Type') ?? '')
       return {
         data: { url: '/uploads/icon.png' },
@@ -24,8 +28,10 @@ describe('uploadImage', () => {
     }
 
     const file = new File(['png'], 'icon.png', { type: 'image/png' })
-    await expect(uploadImage(file)).resolves.toBe('/uploads/icon.png')
+    await expect(uploadImage(file, type)).resolves.toBe('/uploads/icon.png')
 
+    expect(requestMethod?.toUpperCase()).toBe('POST')
+    expect(requestUrl).toBe(`/uploads/${type}`)
     expect(requestData).toBeInstanceOf(FormData)
     if (requestData instanceof FormData) {
       expect(requestData.get('file')).toBe(file)

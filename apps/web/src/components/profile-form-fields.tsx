@@ -39,7 +39,7 @@ export function ProfileFormFields({
     setUploading(true)
     onUploadingChange(true)
     try {
-      const url = await uploadImage(file)
+      const url = await uploadImage(file, 'avatar')
       onAvatarUrlChange(url)
       toast.success('头像已上传，保存资料后生效')
     }

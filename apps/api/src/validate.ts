@@ -220,7 +220,7 @@ const systemSettingsSchema = bodyObject({
   site_favicon_url: settingImageSchema('网站图标地址'),
 })
 
-/** 校验并规范化系统设置；品牌图片只允许本地上传路径或 http(s) 地址 */
+/** 校验并规范化系统设置；品牌图片只允许本站对象存储路径或 http(s) 地址 */
 export function validateSystemSettings(body: unknown): SystemSettingsValidationResult {
   return parseWithSchema(systemSettingsSchema, body)
 }

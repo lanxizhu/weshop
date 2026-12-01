@@ -1,6 +1,5 @@
-import fs from 'node:fs'
 import type { Admin, Product, Sku, SkuInput, StockLog, User } from '@weshop/shared'
-import { ADMIN_PASSWORD, ADMIN_USERNAME, UPLOAD_DIR } from './config.js'
+import { ADMIN_PASSWORD, ADMIN_USERNAME } from './config.js'
 import {
   closeDatabase,
   databaseNow,
@@ -16,7 +15,6 @@ import { hashPassword } from './password.js'
 
 export { closeDatabase, databaseNow, entityId, getDb, inTransaction, prisma, toApi }
 
-fs.mkdirSync(UPLOAD_DIR, { recursive: true })
 await prisma.$connect()
 logger.info('Prisma 数据库连接已就绪')
 

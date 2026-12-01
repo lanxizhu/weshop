@@ -83,7 +83,7 @@ function SkuRow({ sku, index, isFirst, isLast, canDelete, onUpdate, onMove, onDe
   async function handleFile(file: File) {
     setUploading(true)
     try {
-      const url = await uploadImage(file)
+      const url = await uploadImage(file, 'product')
       onUpdate({ image: url })
       toast.success('图片已上传')
     }

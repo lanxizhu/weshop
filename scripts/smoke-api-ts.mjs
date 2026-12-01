@@ -99,8 +99,8 @@ let adminAuth
 
   const fd = new FormData()
   fd.append('file', new Blob([PNG], { type: 'image/png' }), 't.png')
-  const noTokenUpload = await fetch(`${BASE}/api/uploads`, { method: 'POST', body: fd })
-  check('POST /uploads 无 token 401', noTokenUpload.status === 401)
+  const noTokenUpload = await fetch(`${BASE}/api/uploads/product`, { method: 'POST', body: fd })
+  check('POST /uploads/product 无 token 401', noTokenUpload.status === 401)
 }
 
 // 鉴权绕过回归：Express 5 路由忽略尾部斜杠且大小写不敏感，export.csv / stock-logs 的变形路径也必须 401
@@ -246,7 +246,7 @@ let adminAuth
 
     const avatarForm = new FormData()
     avatarForm.append('file', new Blob([PNG], { type: 'image/png' }), 'admin-avatar.png')
-    const avatarUpload = await fetch(`${BASE}/api/uploads`, {
+    const avatarUpload = await fetch(`${BASE}/api/uploads/avatar`, {
       method: 'POST', headers: { Authorization: adminAuth.Authorization }, body: avatarForm,
     })
     const adminAvatarUrl = (await j(avatarUpload)).url
@@ -376,8 +376,8 @@ let adminAuth
     ...originalSettings,
     site_name: '冒烟测试商城',
     site_description: '系统设置持久化回归',
-    site_logo_url: '/uploads/smoke-logo.png',
-    site_favicon_url: '/uploads/smoke-favicon.png',
+    site_logo_url: '/uploads/settings/smoke-logo.png',
+    site_favicon_url: '/uploads/settings/smoke-favicon.png',
   }
   const updated = await fetch(`${BASE}/api/settings`, {
     method: 'PUT', headers: adminAuth, body: JSON.stringify(next),
@@ -546,24 +546,28 @@ let uploadedUrl
 {
   const fd = new FormData()
   fd.append('file', new Blob([PNG], { type: 'image/png' }), 't.png')
-  const r = await fetch(`${BASE}/api/uploads`, { method: 'POST', headers: { Authorization: adminAuth.Authorization }, body: fd })
+  const r = await fetch(`${BASE}/api/uploads/product`, { method: 'POST', headers: { Authorization: adminAuth.Authorization }, body: fd })
   const b = await j(r)
   uploadedUrl = b.url
-  check('POST /api/uploads 201 + /uploads/ 路径', r.status === 201 && /^\/uploads\/.+\.png$/.test(b.url ?? ''), b.url)
+  check('POST /api/uploads/product 201 + 商品桶路径', r.status === 201 && /^\/uploads\/product\/.+\.png$/.test(b.url ?? ''), b.url)
 
   const img = await fetch(`${BASE}${uploadedUrl}`)
-  check('上传文件可访问', img.status === 200 && (await img.arrayBuffer()).byteLength === PNG.length)
+  check(
+    '上传文件可访问且保留 PNG Content-Type',
+    img.status === 200 && img.headers.get('content-type') === 'image/png' &&
+      (await img.arrayBuffer()).byteLength === PNG.length
+  )
 
   const fakeFd = new FormData()
   fakeFd.append('file', new Blob(['<script>alert(1)</script>'], { type: 'image/png' }), 'fake.png')
-  const fake = await fetch(`${BASE}/api/uploads`, {
+  const fake = await fetch(`${BASE}/api/uploads/product`, {
     method: 'POST', headers: { Authorization: adminAuth.Authorization }, body: fakeFd,
   })
   check('伪造 PNG 内容被魔数校验拒绝 400', fake.status === 400)
 
   const mismatchFd = new FormData()
   mismatchFd.append('file', new Blob([PNG], { type: 'image/jpeg' }), 'mismatch.jpg')
-  const mismatch = await fetch(`${BASE}/api/uploads`, {
+  const mismatch = await fetch(`${BASE}/api/uploads/product`, {
     method: 'POST', headers: { Authorization: adminAuth.Authorization }, body: mismatchFd,
   })
   check('实际 PNG 但声明 JPEG 被拒绝 400', mismatch.status === 400)
@@ -1001,6 +1005,32 @@ let uploadedUrl
   const token = lb.token
   const auth = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
 
+  const userAvatarFd = new FormData()
+  userAvatarFd.append('file', new Blob([PNG], { type: 'image/png' }), 'user-avatar.png')
+  const userAvatarUpload = await fetch(`${BASE}/api/uploads/avatar`, {
+    method: 'POST', headers: { Authorization: auth.Authorization }, body: userAvatarFd,
+  })
+  const userAvatarBody = await j(userAvatarUpload)
+  const userAvatarImage = userAvatarBody.url ? await fetch(`${BASE}${userAvatarBody.url}`) : null
+  check(
+    '买家头像进入 avatar 桶且同源读取成功',
+    userAvatarUpload.status === 201 && userAvatarBody.url?.startsWith('/uploads/avatar/') &&
+      userAvatarImage?.status === 200 && userAvatarImage.headers.get('content-type') === 'image/png' &&
+      (await userAvatarImage.arrayBuffer()).byteLength === PNG.length
+  )
+
+  const deniedProductFd = new FormData()
+  deniedProductFd.append('file', new Blob([PNG], { type: 'image/png' }), 'denied-product.png')
+  const deniedProduct = await fetch(`${BASE}/api/uploads/product`, {
+    method: 'POST', headers: { Authorization: auth.Authorization }, body: deniedProductFd,
+  })
+  const deniedSettingsFd = new FormData()
+  deniedSettingsFd.append('file', new Blob([PNG], { type: 'image/png' }), 'denied-settings.png')
+  const deniedSettings = await fetch(`${BASE}/api/uploads/settings`, {
+    method: 'POST', headers: { Authorization: auth.Authorization }, body: deniedSettingsFd,
+  })
+  check('买家令牌不能上传商品或站点图片', deniedProduct.status === 401 && deniedSettings.status === 401)
+
   const userOffDetail = await fetch(`${BASE}/api/products/${offProductId}`, { headers: auth })
   check('普通用户令牌访问下架商品详情同样 404', userOffDetail.status === 404)
   await fetch(`${BASE}/api/products/${offProductId}`, { method: 'DELETE', headers: adminAuth })
@@ -1095,13 +1125,13 @@ let uploadedUrl
   check('PUT /users/:id/profile 非法昵称与头像 400', invalidAdminProfile.status === 400)
   const adminProfile = await fetch(`${BASE}/api/users/${lb.user.id}/profile`, {
     method: 'PUT', headers: adminAuth,
-    body: JSON.stringify({ nick_name: '后台修改昵称', avatar_url: '/uploads/smoke-user-avatar.png' }),
+    body: JSON.stringify({ nick_name: '后台修改昵称', avatar_url: '/uploads/avatar/smoke-user-avatar.png' }),
   })
   const adminProfileBody = await j(adminProfile)
   check(
     'PUT /users/:id/profile 管理员修改昵称和头像',
     adminProfile.status === 200 && adminProfileBody.user?.nick_name === '后台修改昵称' &&
-      adminProfileBody.user?.avatar_url === '/uploads/smoke-user-avatar.png' && adminProfileBody.user?.openid === lb.user.openid
+      adminProfileBody.user?.avatar_url === '/uploads/avatar/smoke-user-avatar.png' && adminProfileBody.user?.openid === lb.user.openid
   )
   const profileMe = await j(await fetch(`${BASE}/api/auth/me`, { headers: auth }))
   check('管理端修改用户资料后 C 端同步可见', profileMe.user?.nick_name === '后台修改昵称')
@@ -1186,7 +1216,7 @@ let uploadedUrl
 
   const snapshotFd = new FormData()
   snapshotFd.append('file', new Blob([PNG], { type: 'image/png' }), 'order-snapshot.png')
-  const snapshotUpload = await fetch(`${BASE}/api/uploads`, {
+  const snapshotUpload = await fetch(`${BASE}/api/uploads/product`, {
     method: 'POST', headers: { Authorization: adminAuth.Authorization }, body: snapshotFd,
   })
   snapshotUrl = (await j(snapshotUpload)).url ?? ''
@@ -1658,7 +1688,7 @@ let uploadedUrl
 
   const faviconFd = new FormData()
   faviconFd.append('file', new Blob([PNG], { type: 'image/png' }), 'system-favicon.png')
-  const faviconUpload = await fetch(`${BASE}/api/uploads`, {
+  const faviconUpload = await fetch(`${BASE}/api/uploads/settings`, {
     method: 'POST', headers: { Authorization: adminAuth.Authorization }, body: faviconFd,
   })
   const faviconUrl = (await j(faviconUpload)).url ?? ''
@@ -1752,7 +1782,7 @@ let uploadedUrl
   await assertRateLimit('小程序登录', '/api/auth/login', 400)
   await assertRateLimit('管理员登录', '/api/admin/auth/login', 400)
   await assertRateLimit('创建订单', '/api/orders', 401)
-  await assertRateLimit('图片上传', '/api/uploads', 401)
+  await assertRateLimit('图片上传', '/api/uploads/avatar', 401)
 }
 
 console.log(`\n${passed}/${total} 通过`)

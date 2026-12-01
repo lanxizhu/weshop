@@ -1,6 +1,6 @@
 import express from 'express'
 import { requireAdmin, requireSuperAdmin } from './auth.js'
-import { TRUST_PROXY, UPLOAD_DIR } from './config.js'
+import { TRUST_PROXY } from './config.js'
 import { errorHandler, httpLogger } from './logger.js'
 import { loginRateLimit, orderCreateRateLimit, uploadRateLimit } from './rate-limit.js'
 import { addressesRouter } from './routes/addresses.js'
@@ -17,9 +17,9 @@ import { ordersRouter } from './routes/orders.js'
 import { productsRouter, statsHandler } from './routes/products.js'
 import { settingsRouter } from './routes/settings.js'
 import { statsRouter } from './routes/stats.js'
-import { uploadsRouter } from './routes/uploads.js'
+import { uploadsContentRouter, uploadsRouter } from './routes/uploads.js'
 import { usersRouter } from './routes/users.js'
-import { cleanupOrphanUploads } from './utils/file-cleanup.js'
+import { cleanupOrphanUploads } from './utils/upload-cleanup.js'
 
 export function createApp() {
   const app = express()
@@ -27,12 +27,12 @@ export function createApp() {
   app.set('trust proxy', TRUST_PROXY)
   app.use(httpLogger)
   app.use(express.json())
-  app.use('/uploads', express.static(UPLOAD_DIR))
+  app.use('/uploads', uploadsContentRouter)
 
-  // 只限制高风险写操作；订单列表、详情与静态上传文件读取不计数
+  // 只限制高风险写操作；订单列表、详情与图片读取不计数
   app.post(['/api/auth/login', '/api/admin/auth/login'], loginRateLimit)
   app.post('/api/orders', orderCreateRateLimit)
-  app.post('/api/uploads', uploadRateLimit)
+  app.post('/api/uploads/:type', uploadRateLimit)
 
   app.use('/api/products', productsRouter)
   app.get('/api/stats', requireAdmin, statsHandler)
@@ -51,7 +51,7 @@ export function createApp() {
   app.use('/api/admin/shipments', requireAdmin, adminShipmentsRouter)
   app.use('/api/admin/shipping-integration', requireAdmin, adminShippingIntegrationRouter)
   app.use('/api/admin/stats', requireAdmin, statsRouter)
-  // 清理 UPLOAD_DIR 中全库无引用的孤儿图片，返回 { deleted, freedBytes }
+  // 清理三个 MinIO 桶中全库无引用的孤儿图片，返回 { deleted, freedBytes }
   app.post('/api/admin/uploads/cleanup', requireAdmin, async (_req, res) => {
     res.json(await cleanupOrphanUploads())
   })

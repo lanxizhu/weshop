@@ -1,18 +1,19 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-// 自包含 API 冒烟运行器：使用已有 MySQL 创建独立临时数据库，结束后删除，不触碰业务数据库。
+// 自包含 API 冒烟运行器：使用已有 MySQL / MinIO 创建独立临时数据库和桶，结束后删除，不触碰业务数据。
 const repoRoot = path.resolve(import.meta.dirname, '..')
 const apiRequire = createRequire(path.join(repoRoot, 'apps/api/package.json'))
 const PORT = 7821
 const BASE = `http://localhost:${PORT}`
 const HEALTH_TIMEOUT_MS = 30_000
-const dataDir = mkdtempSync(path.join(tmpdir(), 'weshop-api-test-'))
 const testDatabase = `weshop_test_${process.pid}_${Date.now()}`
+const testBucketPrefix = `weshop-test-${process.pid}-${Date.now()}`
 const { createConnection } = apiRequire('mysql2/promise')
+const { Client: MinioClient } = apiRequire('minio')
 const mysqlAdmin = await createConnection({
   host: process.env.API_MYSQL_HOST ?? '127.0.0.1',
   port: Number(process.env.API_MYSQL_PORT ?? 3306),
@@ -25,8 +26,15 @@ const apiEnv = {
   ...process.env,
   NODE_ENV: 'test',
   API_PORT: String(PORT),
-  API_DATA_DIR: dataDir,
   API_MYSQL_DATABASE: testDatabase,
+  API_MINIO_ENDPOINT: process.env.API_MINIO_ENDPOINT ?? '127.0.0.1',
+  API_MINIO_PORT: process.env.API_MINIO_PORT ?? '9000',
+  API_MINIO_USE_SSL: process.env.API_MINIO_USE_SSL ?? 'false',
+  API_MINIO_ACCESS_KEY: process.env.API_MINIO_ACCESS_KEY ?? process.env.MINIO_ROOT_USER ?? '',
+  API_MINIO_SECRET_KEY: process.env.API_MINIO_SECRET_KEY ?? process.env.MINIO_ROOT_PASSWORD ?? '',
+  API_MINIO_BUCKET_PREFIX: testBucketPrefix,
+  // 冒烟保留即时清理断言；生产默认 24 小时宽限期由独立单测覆盖
+  API_UPLOAD_ORPHAN_MIN_AGE_SECONDS: '0',
   API_ORDER_TIMEOUT_SECONDS: '2',
   API_ORDER_SWEEP_INTERVAL_SECONDS: '1',
   // 对接配置回归固定使用无凭证状态，绝不误调真实快递100账号
@@ -42,7 +50,6 @@ const migrated = spawnSync(process.execPath, [apiRequire.resolve('prisma/build/i
 if (migrated.error || migrated.status !== 0) {
   await mysqlAdmin.query(`DROP DATABASE IF EXISTS \`${testDatabase}\``)
   await mysqlAdmin.end()
-  rmSync(dataDir, { recursive: true, force: true })
   throw new Error(`Prisma 迁移执行失败：${migrated.error?.message ?? ''}\n${migrated.stdout ?? ''}${migrated.stderr ?? ''}`)
 }
 
@@ -92,8 +99,32 @@ function runSmoke() {
   })
 }
 
+async function cleanupMinioBuckets() {
+  if (!apiEnv.API_MINIO_ACCESS_KEY || !apiEnv.API_MINIO_SECRET_KEY) return
+  const minio = new MinioClient({
+    endPoint: apiEnv.API_MINIO_ENDPOINT,
+    port: Number(apiEnv.API_MINIO_PORT),
+    useSSL: apiEnv.API_MINIO_USE_SSL === 'true',
+    accessKey: apiEnv.API_MINIO_ACCESS_KEY,
+    secretKey: apiEnv.API_MINIO_SECRET_KEY,
+  })
+  for (const suffix of ['avatars', 'products', 'settings']) {
+    const bucket = `${testBucketPrefix}-${suffix}`
+    if (!await minio.bucketExists(bucket)) continue
+    const names = []
+    const stream = minio.listObjectsV2(bucket, '', true)
+    await new Promise((resolve, reject) => {
+      stream.on('data', entry => { if (entry.name) names.push(entry.name) })
+      stream.on('end', resolve)
+      stream.on('error', reject)
+    })
+    if (names.length) await minio.removeObjects(bucket, names)
+    await minio.removeBucket(bucket)
+  }
+}
+
 let cleanedUp = false
-/** 停止 API，并删除临时上传目录与 MySQL 临时数据库；幂等 */
+/** 停止 API，并删除 MinIO 临时桶与 MySQL 临时数据库；幂等 */
 async function cleanup() {
   if (cleanedUp) return
   cleanedUp = true
@@ -105,9 +136,26 @@ async function cleanup() {
     ])
     if (!exited) api.kill('SIGKILL')
   }
-  await mysqlAdmin.query(`DROP DATABASE IF EXISTS \`${testDatabase}\``)
-  await mysqlAdmin.end()
-  rmSync(dataDir, { recursive: true, force: true })
+  const cleanupErrors = []
+  try {
+    await mysqlAdmin.query(`DROP DATABASE IF EXISTS \`${testDatabase}\``)
+  }
+  catch (error) {
+    cleanupErrors.push(`MySQL 临时数据库清理失败：${error.message}`)
+  }
+  try {
+    await mysqlAdmin.end()
+  }
+  catch (error) {
+    cleanupErrors.push(`MySQL 连接关闭失败：${error.message}`)
+  }
+  try {
+    await cleanupMinioBuckets()
+  }
+  catch (error) {
+    cleanupErrors.push(`MinIO 临时桶清理失败：${error.message}`)
+  }
+  if (cleanupErrors.length) throw new Error(cleanupErrors.join('；'))
 }
 
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
@@ -169,6 +217,113 @@ async function verifyStockAdjustRollback() {
   console.log('[test-api] MySQL 库存流水写入失败时库存与派生字段整体回滚')
 }
 
+async function verifyLegacyUploadMigration() {
+  const legacyDir = mkdtempSync(path.join(tmpdir(), 'weshop-legacy-uploads-'))
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    'base64',
+  )
+  const names = {
+    avatar: 'legacy_Migration_Avatar.PNG',
+    product: 'legacy-migration-product.png',
+    settings: 'nested/legacy migration.png',
+  }
+  mkdirSync(path.join(legacyDir, 'nested'))
+  for (const name of Object.values(names)) writeFileSync(path.join(legacyDir, name), png)
+  const legacyUrl = name => `/uploads/${name}`
+  const migratedUrl = (type, name) => `/uploads/${type}/${name}`
+  const openid = `migration_${process.pid}_${Date.now()}`
+
+  const runMigration = () => spawnSync(process.execPath, [apiRequire.resolve('tsx/cli'), 'scripts/migrate-uploads-to-minio.ts'], {
+    cwd: path.join(repoRoot, 'apps/api'),
+    env: { ...apiEnv, API_LEGACY_UPLOAD_DIR: legacyDir },
+    encoding: 'utf8',
+  })
+
+  try {
+    await mysqlAdmin.query(`USE \`${testDatabase}\``)
+    await mysqlAdmin.query('INSERT INTO users (openid, nick_name, avatar_url) VALUES (?, ?, ?)', [
+      openid, '迁移测试用户', legacyUrl(names.avatar),
+    ])
+    await mysqlAdmin.query(
+      'INSERT INTO system_settings (`key`, `value`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `value`=VALUES(`value`)',
+      ['site_logo_url', '/uploads/nested/legacy%20migration.png?v=1'],
+    )
+    const [orderItems] = await mysqlAdmin.query('SELECT id FROM order_items ORDER BY id LIMIT 1')
+    if (!orderItems[0]) throw new Error('迁移回归缺少订单明细夹具')
+    await mysqlAdmin.query('UPDATE order_items SET product_image=? WHERE id=?', [legacyUrl(names.product), orderItems[0].id])
+
+    const login = await fetch(`${BASE}/api/admin/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'admin123' }),
+    })
+    const { token } = await login.json()
+    const created = await fetch(`${BASE}/api/products`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        name: '旧图片迁移测试', category: '测试', price: 1, stock: 1, description: '', status: 'on',
+        images: [legacyUrl(names.product)],
+        skus: [{ name: '默认规格', price: 1, stock: 1, image: legacyUrl(names.product) }],
+      }),
+    })
+    const createdBody = await created.json()
+    if (created.status !== 201) throw new Error(`迁移商品夹具创建失败：${JSON.stringify(createdBody)}`)
+
+    const invalidOpenid = `${openid}_invalid`
+    await mysqlAdmin.query('INSERT INTO users (openid, nick_name, avatar_url) VALUES (?, ?, ?)', [
+      invalidOpenid, '不完整迁移测试用户', '/uploads/missing.svg',
+    ])
+    const rejected = runMigration()
+    const [untouchedImages] = await mysqlAdmin.query('SELECT url FROM product_images WHERE product_id=?', [createdBody.product.id])
+    if (rejected.status === 0 || untouchedImages[0]?.url !== legacyUrl(names.product)) {
+      throw new Error('源文件预检失败时不得复制或更新部分数据库引用')
+    }
+    await mysqlAdmin.query('DELETE FROM users WHERE openid=?', [invalidOpenid])
+
+    const migrated = runMigration()
+    if (migrated.error || migrated.status !== 0) {
+      throw new Error(`旧图片迁移失败：${migrated.error?.message ?? ''}\n${migrated.stdout ?? ''}${migrated.stderr ?? ''}`)
+    }
+
+    const [userRows] = await mysqlAdmin.query('SELECT avatar_url FROM users WHERE openid=?', [openid])
+    const [settingRows] = await mysqlAdmin.query("SELECT `value` FROM system_settings WHERE `key`='site_logo_url'")
+    const [imageRows] = await mysqlAdmin.query('SELECT url FROM product_images WHERE product_id=?', [createdBody.product.id])
+    const [skuRows] = await mysqlAdmin.query('SELECT image FROM product_skus WHERE product_id=?', [createdBody.product.id])
+    const [snapshotRows] = await mysqlAdmin.query('SELECT product_image FROM order_items WHERE id=?', [orderItems[0].id])
+    const expected = {
+      avatar: userRows[0]?.avatar_url,
+      product: migratedUrl('product', names.product),
+      settings: settingRows[0]?.value,
+    }
+    if (!/^\/uploads\/avatar\/[a-f0-9]{64}\.png$/.test(expected.avatar ?? '') ||
+      !/^\/uploads\/settings\/[a-f0-9]{64}\.png$/.test(expected.settings ?? '') ||
+      imageRows[0]?.url !== expected.product || skuRows[0]?.image !== expected.product ||
+      snapshotRows[0]?.product_image !== expected.product) {
+      throw new Error('迁移后数据库 URL 未按业务类型更新')
+    }
+    for (const url of Object.values(expected)) {
+      const response = await fetch(`${BASE}${url}`)
+      if (response.status !== 200 || (await response.arrayBuffer()).byteLength !== png.length) {
+        throw new Error(`迁移后的 MinIO 图片不可读：${url}`)
+      }
+    }
+    if (!Object.values(names).every(name => existsSync(path.join(legacyDir, name)))) {
+      throw new Error('迁移脚本不应自动删除旧源文件')
+    }
+
+    const repeated = runMigration()
+    if (repeated.error || repeated.status !== 0 || !repeated.stdout.includes('更新 0 条引用')) {
+      throw new Error(`迁移脚本重复执行不幂等：${repeated.stdout ?? ''}${repeated.stderr ?? ''}`)
+    }
+    console.log('[test-api] 规范与子目录/编码/查询串旧 URL 均迁移，预检不产生部分更新，复跑幂等')
+  }
+  finally {
+    rmSync(legacyDir, { recursive: true, force: true })
+  }
+}
+
 let exitCode = 1
 try {
   await waitHealthy()
@@ -203,7 +358,10 @@ try {
   }
   console.log('[test-api] 演示数据已写入 MySQL')
   exitCode = await runSmoke()
-  if (exitCode === 0) await verifyStockAdjustRollback()
+  if (exitCode === 0) {
+    await verifyStockAdjustRollback()
+    await verifyLegacyUploadMigration()
+  }
 }
 catch (error) {
   exitCode = 1

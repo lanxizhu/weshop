@@ -9,7 +9,7 @@ export interface Sku {
   name: string;
   price: number;
   stock: number;
-  /** 规格图（/uploads/ 本地路径或 http(s) URL），为空时前端回退商品首图 */
+  /** 规格图（/uploads/ 对象存储路径或 http(s) URL），为空时前端回退商品首图 */
   image: string;
   sort_order: number;
   created_at: string;
@@ -55,7 +55,7 @@ export interface Product {
   status: ProductStatus;
   created_at: string;
   updated_at: string;
-  /** 图片地址列表（/uploads/ 本地路径或 http(s) URL） */
+  /** 图片地址列表（/uploads/ 对象存储路径或 http(s) URL） */
   images: string[];
   /** 规格列表（按 sort_order, id 排序） */
   skus: Sku[];

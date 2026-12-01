@@ -431,13 +431,13 @@ export function deleteProduct(id: number) {
   return request<{ ok: boolean }>(`/products/${id}`, { method: 'DELETE' })
 }
 
-/** 上传图片（multipart），返回可访问的 URL 路径 */
-export function uploadImage(file: File): Promise<string> {
+/** 上传图片（multipart），按用途写入对应分类，返回可访问的 URL 路径 */
+export function uploadImage(file: File, type: 'avatar' | 'product' | 'settings'): Promise<string> {
   const fd = new FormData()
   fd.append('file', file)
   const config: AxiosRequestConfig = {
     method: 'POST',
-    url: '/uploads',
+    url: `/uploads/${type}`,
     data: fd,
     headers: { 'Content-Type': 'multipart/form-data' },
   }

@@ -46,10 +46,29 @@ jobs:
 
       - run: pnpm --filter miniprogram build:weapp
 
-      # 使用独立 MySQL 临时数据库，跑完自动清理
+      # 该镜像没有默认 CMD，显式启动并等待健康；MySQL 与 MinIO 均使用 CI 专用临时凭证
+      - name: Start MinIO
+        run: |
+          docker run -d --name weshop-ci-minio \
+            -p 9000:9000 \
+            -e MINIO_ROOT_USER=weshop-ci-only \
+            -e MINIO_ROOT_PASSWORD=weshop-ci-only-password \
+            --health-cmd="mc ready local" \
+            --health-interval=2s \
+            --health-timeout=2s \
+            --health-retries=30 \
+            cgr.dev/chainguard/minio@sha256:fdbc0d5b977a24ad86a8525f49c6bec64fe869742f92b9009957e67f80729ae4 \
+            server /data
+          timeout 60 bash -c 'until [ "$(docker inspect -f "{{.State.Health.Status}}" weshop-ci-minio)" = healthy ]; do sleep 1; done'
+
+      # 使用独立 MySQL 临时数据库和 MinIO 桶，跑完自动清理
       - run: pnpm test
         env:
           API_MYSQL_HOST: 127.0.0.1
           API_MYSQL_PORT: 3306
           API_MYSQL_USER: root
           API_MYSQL_PASSWORD: weshop-ci-only
+          API_MINIO_ENDPOINT: 127.0.0.1
+          API_MINIO_PORT: 9000
+          API_MINIO_ACCESS_KEY: weshop-ci-only
+          API_MINIO_SECRET_KEY: weshop-ci-only-password

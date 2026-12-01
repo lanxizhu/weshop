@@ -64,7 +64,7 @@ describe('system settings page', () => {
     const file = new File(['png'], 'favicon.png', { type: 'image/png' })
     fireEvent.change(screen.getByLabelText('上传浏览器 favicon'), { target: { files: [file] } })
 
-    await waitFor(() => expect(uploadImage).toHaveBeenCalledWith(file))
+    await waitFor(() => expect(uploadImage).toHaveBeenCalledWith(file, 'settings'))
     await waitFor(() => expect(screen.getByLabelText('浏览器 favicon')).toHaveValue('/uploads/favicon.png'))
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
     await waitFor(() => expect(saveSettings).toHaveBeenCalledWith(expect.objectContaining({

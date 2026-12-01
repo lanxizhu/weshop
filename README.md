@@ -7,7 +7,7 @@
 | 路径 | 说明 |
 | --- | --- |
 | `apps/web` | 管理后台（React 19 + TanStack Router + Vite 7 + Tailwind + shadcn 风格组件），dev 端口 7100，`/api`、`/uploads` 代理到 7101 |
-| `apps/api` | 后端 API（Express 5 + tsx 直跑 TS，Prisma ORM 访问 MySQL），默认端口 7101 |
+| `apps/api` | 后端 API（Express 5 + tsx 直跑 TS，Prisma ORM 访问 MySQL，MinIO 分桶存储图片），默认端口 7101 |
 | `apps/miniprogram` | 微信小程序 C 端（Taro 4.3 + React 18），产物为微信小程序 |
 | `apps/server` | Kotlin Ktor 演示服务（仅 `/health`），docker compose `--profile ktor` 才启动 |
 | `packages/shared` | 前后端共享 TS 类型包（`@weshop/shared`，纯源码 workspace 包，无构建） |
@@ -18,11 +18,11 @@
 
 - Node.js 版本见 `.nvmrc`（当前 v24.20.0）
 - pnpm 12（`packageManager` 字段已钉死 `pnpm@12.11.2`），建议 `corepack enable` 让包管理器自动对齐
-- 本地开发需要 MySQL 8.0+；标准 Compose 部署使用 MySQL 8.4
+- 本地开发需要 MySQL 8.0+ 和 MinIO；标准 Compose 部署使用 MySQL 8.4，并提供分桶 MinIO 服务
 
 ## 快速开始
 
-先创建空的 MySQL 数据库，再配置连接并启动：
+先创建空的 MySQL 数据库并启动 MinIO，再配置连接并启动：
 
 ```bash
 pnpm install
@@ -38,6 +38,10 @@ API_MYSQL_PORT=3306 \
 API_MYSQL_DATABASE=weshop \
 API_MYSQL_USER=weshop \
 API_MYSQL_PASSWORD='替换为数据库密码' \
+API_MINIO_ENDPOINT=127.0.0.1 \
+API_MINIO_PORT=9000 \
+API_MINIO_ACCESS_KEY='替换为 MinIO Access Key' \
+API_MINIO_SECRET_KEY='替换为 MinIO Secret Key' \
 pnpm dev
 ```
 
@@ -68,7 +72,12 @@ pnpm dev:mp     # taro build --type weapp --watch
 | `API_MYSQL_PASSWORD` | MySQL 密码，生产必填 |
 | `API_MYSQL_CONNECTION_LIMIT` | MySQL 连接池上限，默认 `10` |
 | `MYSQL_ROOT_PASSWORD` | Compose 内置 MySQL 的 root 密码，首次初始化必填 |
-| `API_DATA_DIR` / `API_UPLOAD_DIR` | 上传文件目录，默认 `apps/api/server/uploads`；业务数据不存放在此目录 |
+| `API_MINIO_ENDPOINT` / `API_MINIO_PORT` / `API_MINIO_USE_SSL` | MinIO 连接地址；开发默认 `127.0.0.1:9000`，Compose 默认 `minio:9000` |
+| `API_MINIO_ACCESS_KEY` / `API_MINIO_SECRET_KEY` | MinIO 访问凭证，所有环境都必须配置，不会返回给前端或写入日志 |
+| `API_MINIO_BUCKET_PREFIX` | 桶名前缀，默认 `weshop`，实际桶为 `*-avatars`、`*-products`、`*-settings` |
+| `API_UPLOAD_ORPHAN_MIN_AGE_SECONDS` | 未引用对象清理宽限期，默认 `86400` 秒；每批删除前还会重新检查数据库引用 |
+| `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` | Compose 内置 MinIO 管理凭证；API 专用凭证留空时 Compose 复用这两项 |
+| `MINIO_PORT` / `MINIO_CONSOLE_PORT` | MinIO API/控制台仅绑定宿主机回环地址的端口，默认 `9000` / `9001` |
 | `API_TOKEN_SECRET` | 登录令牌签名密钥，**生产必改** |
 | `API_ADMIN_USERNAME` / `API_ADMIN_PASSWORD` | 初始管理员账号，仅在首次启动（admins 表为空）时写入，**生产必改** |
 | `WX_APPID` / `WX_SECRET` | 微信小程序登录凭证；不配置则登录走 Mock 模式 |
@@ -84,11 +93,12 @@ pnpm dev:mp     # taro build --type weapp --watch
 `VITE_` 变量会进入客户端构建，不能存放密钥。
 登录、创建订单、上传和轨迹刷新接口按客户端 IP 做进程内固定窗口限流，超限返回 429 与 `Retry-After`；多实例部署时应改用共享限流存储。
 待支付订单超时后由 API 自动取消并回补库存；上传图片同时校验声明 MIME 与实际文件头，伪造或损坏内容会被拒绝并删除。
+头像、商品/规格图和站点 Logo/favicon 分别存入私有 MinIO 桶，数据库保存 `/uploads/avatar/...`、`/uploads/product/...` 或 `/uploads/settings/...`。客户端仍通过同源 URL 读取，由 API 流式代理 MinIO，不公开桶或凭证；商品删除和孤儿清理直接操作对应对象，并保留订单快照及设置引用；孤儿对象默认保留 24 小时，每批删除前重新检查引用，避免清掉刚上传但尚未保存的图片。
 快递100轨迹按单号缓存，严格遵循官方至少 30 分钟的查询间隔；仅管理员或买家主动刷新时调用，不做后台轮询。修正运单会清空旧轨迹，真实账号权限与配额仍需使用有效运单独联调。
 API 日志按大小轮转并限制保留文件数；请求日志保留查询参数名但隐藏参数值，避免收货人等敏感信息进入日志。
 
-**重要**：docker compose 中 `API_TOKEN_SECRET` / `API_ADMIN_PASSWORD` / MySQL 密码均无兜底默认值，必须显式配置，否则容器无法启动。
-生产部署时，API 在 `NODE_ENV=production` 下会对空 MySQL 密码、默认密钥、默认管理员密码或空微信凭证 fail-fast 拒绝启动。
+**重要**：docker compose 中 `API_TOKEN_SECRET` / `API_ADMIN_PASSWORD` / MySQL 密码 / MinIO 管理密码均无兜底默认值，必须显式配置，否则容器无法启动。
+生产部署时，API 在 `NODE_ENV=production` 下会对空 MySQL 密码、默认密钥、默认管理员密码、空微信凭证或缺失 MinIO 配置 fail-fast 拒绝启动。
 
 ## Prisma 数据层
 
@@ -107,21 +117,21 @@ API 日志按大小轮转并限制保留文件数；请求日志保留查询参�
 
 ## 测试与检查
 
-- `pnpm test` — 先运行 API、小程序与 Web Vitest 单测，再使用已有 MySQL 创建独立临时数据库，在临时端口 7821 启动 API，验证空库、显式 `pnpm seed`、鉴权、商品/分类 CRUD、订单全生命周期与超时关单、越权、CSV 安全、图片引用、上传魔数、限流和事务回滚，结束后删除临时数据库及上传目录。
-- 测试通过 `API_MYSQL_HOST` / `API_MYSQL_PORT` / `API_MYSQL_USER` / `API_MYSQL_PASSWORD` 连接，账号需有建库、删库和触发器权限；不会读取或清空 `API_MYSQL_DATABASE` 指向的业务库。
+- `pnpm test` — 先运行 API、小程序与 Web Vitest 单测，再使用已有 MySQL / MinIO 创建独立临时数据库和三个测试桶，在临时端口 7821 启动 API，验证空库、显式 `pnpm seed`、鉴权、商品/分类 CRUD、订单全生命周期与超时关单、越权、CSV 安全、分桶上传与清理、旧图片迁移幂等、限流和事务回滚，结束后删除临时数据库及测试桶。
+- MySQL 测试通过 `API_MYSQL_HOST` / `API_MYSQL_PORT` / `API_MYSQL_USER` / `API_MYSQL_PASSWORD` 连接，账号需有建库、删库和触发器权限；MinIO 通过 `API_MINIO_*` 连接，账号需有建桶和对象读写权限。测试使用随机独立资源名，不会读取或清空业务数据库及业务桶。
 - `pnpm smoke` — 直接对已在运行的服务跑同一份冒烟（默认 `http://localhost:7101`，可用 `SMOKE_BASE` 环境变量覆盖），会写数据，禁止对生产运行。
 - `pnpm lint` — 所有包 ESLint。
 - `pnpm typecheck` — api + miniprogram 类型检查（web 的类型检查含在 `pnpm build:web` 内）。
 
-CI（`.github/workflows/ci.yml`）在 push 到 main 与 PR 时依次执行：生产依赖审计 → lint → 类型检查 → Web/小程序构建 → MySQL 测试。
+CI（`.github/workflows/ci.yml`）在 push 到 main 与 PR 时依次执行：生产依赖审计 → lint → 类型检查 → Web/小程序构建 → MySQL + MinIO 测试。
 
 ## 构建与部署
 
 完整的服务器部署、HTTPS、镜像打包、更新回滚与备份恢复流程见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
 - `pnpm build:web` — 构建管理后台，产物在 `apps/web/dist`；同时生成 hidden sourcemap（`.js.map`，业务 JS 不附加 `sourceMappingURL` 引用）。
-- `docker compose up -d --build` — 启动 web（宿主机 8080）+ api + MySQL 8.4；MySQL 持久化在 `mysql-data`，上传文件持久化在 `api-data`。API 使用多阶段镜像和 `pnpm deploy --prod`，运行镜像不包含 ESLint、Vitest 等开发依赖。
-- `pnpm docker:restart` — 重启现有 web + api + MySQL 容器，不重新构建镜像，也不会应用新代码或新的 Compose 配置；追加服务名可只重启指定服务。
+- `docker compose up -d --build` — 启动 web（宿主机 8080）+ api + MySQL 8.4 + MinIO；MySQL 持久化在 `mysql-data`，三个图片桶持久化在 `minio-data`。API 使用多阶段镜像和 `pnpm deploy --prod`，运行镜像不包含 ESLint、Vitest 等开发依赖，也不再挂载上传目录。
+- `pnpm docker:restart` — 重启现有 web + api + MySQL + MinIO 容器，不重新构建镜像，也不会应用新代码或新的 Compose 配置；追加服务名可只重启指定服务。
 - `pnpm docker:redeploy` — 校验 Compose 配置，重新构建镜像并强制重建服务，保留命名卷。
 - Ktor 演示服务：`docker compose --profile ktor up -d --build`（`apps/server` 仅作健康检查演示，宿主机 8081）。
 - 小程序发布：`pnpm --filter miniprogram build:weapp` 后用微信开发者工具上传。发布前把 `apps/miniprogram/project.config.json` 的 `appid` 换成正式 appid，并把 `apps/miniprogram/config/prod.ts` 的 `API_BASE` 改成生产 API 域名（必须为 HTTPS 且在微信公众平台配置合法域名）。

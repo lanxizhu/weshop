@@ -1,18 +1,15 @@
-import path from 'node:path'
 import { loadRootEnv } from './env.js'
 
 loadRootEnv()
 
-/** 包根目录（apps/api） */
-const pkgRoot = path.resolve(import.meta.dirname, '..')
-
-/** 上传文件的数据目录：默认沿用 apps/api/server/uploads，可用环境变量覆盖 */
-export const DATA_DIR = process.env.API_DATA_DIR ?? path.join(pkgRoot, 'server')
-export const UPLOAD_DIR = process.env.API_UPLOAD_DIR ?? path.join(DATA_DIR, 'uploads')
-
 function positiveInteger(raw: string | undefined, fallback: number): number {
   const value = Number(raw)
   return Number.isSafeInteger(value) && value > 0 ? value : fallback
+}
+
+function nonNegativeInteger(raw: string | undefined, fallback: number): number {
+  const value = Number(raw)
+  return Number.isSafeInteger(value) && value >= 0 ? value : fallback
 }
 
 export const MYSQL_HOST = process.env.API_MYSQL_HOST ?? '127.0.0.1'
@@ -21,6 +18,16 @@ export const MYSQL_DATABASE = process.env.API_MYSQL_DATABASE ?? 'weshop'
 export const MYSQL_USER = process.env.API_MYSQL_USER ?? 'weshop'
 export const MYSQL_PASSWORD = process.env.API_MYSQL_PASSWORD ?? ''
 export const MYSQL_CONNECTION_LIMIT = positiveInteger(process.env.API_MYSQL_CONNECTION_LIMIT, 10)
+
+/** MinIO 图片存储：所有环境统一使用对象存储，密钥仅由环境变量注入且不提供开发默认口令 */
+export const MINIO_ENDPOINT = (process.env.API_MINIO_ENDPOINT ?? '127.0.0.1').trim()
+export const MINIO_PORT = positiveInteger(process.env.API_MINIO_PORT, 9000)
+export const MINIO_USE_SSL = (process.env.API_MINIO_USE_SSL ?? 'false').trim().toLowerCase() === 'true'
+export const MINIO_ACCESS_KEY = (process.env.API_MINIO_ACCESS_KEY ?? '').trim()
+export const MINIO_SECRET_KEY = (process.env.API_MINIO_SECRET_KEY ?? '').trim()
+export const MINIO_BUCKET_PREFIX = (process.env.API_MINIO_BUCKET_PREFIX ?? 'weshop').trim().toLowerCase()
+/** 未引用对象至少保留 24 小时，避免清理刚上传但尚未保存业务引用的图片；测试可设为 0 */
+export const UPLOAD_ORPHAN_MIN_AGE_SECONDS = nonNegativeInteger(process.env.API_UPLOAD_ORPHAN_MIN_AGE_SECONDS, 24 * 3600)
 
 export const PORT = Number(process.env.API_PORT ?? 7101)
 
@@ -82,6 +89,9 @@ if (process.env.NODE_ENV === 'production') {
   }
   if (!WX_APPID || !WX_SECRET) {
     problems.push('WX_APPID / WX_SECRET 未配置，小程序登录会退化为 Mock 模式，任何人可伪造任意用户身份')
+  }
+  if (!MINIO_ENDPOINT || !MINIO_ACCESS_KEY || !MINIO_SECRET_KEY) {
+    problems.push('API_MINIO_ENDPOINT / API_MINIO_ACCESS_KEY / API_MINIO_SECRET_KEY 未配置，无法使用图片对象存储')
   }
   if (problems.length) {
     throw new Error(

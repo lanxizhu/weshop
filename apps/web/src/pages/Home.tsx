@@ -813,7 +813,7 @@ export default function Home() {
           <AlertDialogHeader>
             <AlertDialogTitle>清理未使用的图片？</AlertDialogTitle>
             <AlertDialogDescription>
-              将扫描上传目录，删除所有未被商品、规格、管理员或用户头像引用的图片文件，此操作无法撤销。
+              将扫描三个 MinIO 图片桶，删除已超过 24 小时且未被商品、规格、订单快照、系统设置、管理员或用户头像引用的图片对象；每批删除前会复核引用，此操作无法撤销。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -46,7 +46,7 @@ function ImageField({ id, label, description, value, disabled, onChange, onUploa
     setUploading(true)
     onUploadingChange(true)
     try {
-      const url = await uploadImage(file)
+      const url = await uploadImage(file, 'settings')
       onChange(url)
       toast.success(`${label}已上传，保存设置后生效`)
     }
@@ -296,7 +296,7 @@ function SystemSettingsContent({
               <ImageIcon className="size-4 text-primary" aria-hidden="true" />
               <CardTitle>品牌图标</CardTitle>
             </div>
-            <CardDescription>支持本地上传或填写 http(s) 图片地址，单张图片不能超过 5MB。</CardDescription>
+            <CardDescription>支持上传图片到 MinIO 或填写 http(s) 图片地址，单张图片不能超过 5MB。</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-4 md:grid-cols-2">
             <ImageField

@@ -2,7 +2,7 @@
 
 本文基于当前仓库的 `docker-compose.yml`、各端 Dockerfile 和 CI 配置编写，描述单台 Linux 服务器上的部署方式。
 
-推荐交付链路为 **Docker Compose 构建并运行 Web + API + MySQL，宿主机反向代理提供 HTTPS，小程序单独构建并在微信开发者工具中发布**。
+推荐交付链路为 **Docker Compose 构建并运行 Web + API + MySQL + MinIO，宿主机反向代理提供 HTTPS，小程序单独构建并在微信开发者工具中发布**。
 
 ## 1. 当前部署架构
 
@@ -11,7 +11,7 @@
 | `web` | React/Vite 构建静态文件，Nginx 提供访问 | 宿主机 `8080` → 容器 `80` | 管理后台，同时反代 `/api`、`/uploads` |
 | `api` | Node.js 24 + Express 5 + Prisma ORM + `tsx` | 容器 `7101` | 不对宿主机公开端口，仅供 Compose 内网访问；启动时执行 Prisma 迁移 |
 | `mysql` | MySQL 8.4 | 容器 `3306` | 仅供 Compose 内网访问，持久化到命名卷 `mysql-data` |
-| 上传文件 | API 容器内的 `/data/uploads` | 无 | 持久化到命名卷 `api-data` |
+| `minio` | MinIO（固定镜像 digest） | 容器 `9000` / `9001` | 头像、商品、站点图片分桶，持久化到 `minio-data`；宿主机端口仅绑定 `127.0.0.1` |
 | `server` | Kotlin Ktor 演示服务 | 宿主机 `8081` → 容器 `8080` | 仅 `--profile ktor` 启用，不属于默认部署链路 |
 | 微信小程序 | Taro 构建为小程序产物 | 无 | 不在服务器容器中运行，需另行上传发布 |
 | `standalone-admin` | 独立静态原型 | 无 | 未接入 Compose，不是正式管理后台的部署目标 |
@@ -24,11 +24,11 @@
   → web 容器 Nginx
       ├─ 静态资源与 SPA 路由
       └─ /api、/uploads → api 容器:7101
-                              ├─ mysql 容器:3306：业务数据
-                              └─ /data/uploads：上传文件
+                              ├─ mysql 容器:3306：业务数据与图片 URL
+                              └─ minio 容器:9000：avatars / products / settings 私有桶
 ```
 
-GitHub Actions 当前只有 CI：依次执行生产依赖审计、lint、类型检查、Web/小程序构建和测试。**没有自动推送镜像或发布到服务器的 CD 流程**，服务器更新需按本文手动执行。
+GitHub Actions 当前只有 CI：依次执行生产依赖审计、lint、类型检查、Web/小程序构建和 MySQL + MinIO 测试。**没有自动推送镜像或发布到服务器的 CD 流程**，服务器更新需按本文手动执行。
 
 ## 2. 上线前检查
 
@@ -39,8 +39,8 @@ GitHub Actions 当前只有 CI：依次执行生产依赖审计、lint、类型�
 - 将 `apps/miniprogram/project.config.json` 中的 `touristappid` 替换为正式 AppID。
 - 将 `apps/miniprogram/config/prod.ts` 中的 `API_BASE` 替换为生产 HTTPS 域名，例如 `https://shop.example.com`，不要附加 `/api`，请求层会自动拼接。
 - 在微信公众平台配置 `request` 和 `uploadFile` 合法域名。
-- 为 API 签名密钥、管理员初始密码、MySQL 业务账号和 MySQL root 生成互不相同的强随机值，不得沿用示例值。
-- 本地和生产均只使用 MySQL；`NODE_ENV=production` 下留空 MySQL 密码会拒绝启动。
+- 为 API 签名密钥、管理员初始密码、MySQL 业务账号、MySQL root 和 MinIO 管理账号生成互不相同的强随机值，不得沿用示例值。
+- 本地和生产均只使用 MySQL；`NODE_ENV=production` 下留空 MySQL 密码或 MinIO 配置会拒绝启动。
 
 当前小程序支付仍是“模拟支付”：调用接口直接把待支付订单改为已支付，并未接入微信商户号和支付签名链路。需要真实收款时，必须先完成支付功能，不能将模拟支付视为生产支付能力。
 
@@ -52,7 +52,7 @@ GitHub Actions 当前只有 CI：依次执行生产依赖审计、lint、类型�
 - Compose 部署不要求服务器安装 Node.js 或 pnpm；只有在本机单独构建 Web/小程序时才需要。
 - 安全组或防火墙仅向公网开放 `80`、`443`；SSH 仅允许可信管理地址。`8080` 用于本机反向代理时，不应对公网开放。
 
-当前架构仍只支持 **单 API 实例**：限流状态保存在单进程内存中，上传文件也在本机命名卷。不要直接执行 `docker compose up --scale api=2`，多实例前需先完成共享限流和上传存储改造。
+图片已改为共享 MinIO 存储，但当前架构仍只支持 **单 API 实例**：限流状态保存在单进程内存中。不要直接执行 `docker compose up --scale api=2`，多实例前需先完成共享限流改造。
 
 ## 3. 标准部署：服务器拉源码并构建
 
@@ -96,6 +96,17 @@ API_MYSQL_PASSWORD=<MySQL 业务账号独立强口令>
 API_MYSQL_CONNECTION_LIMIT=10
 MYSQL_ROOT_PASSWORD=<MySQL root 独立强口令>
 
+API_MINIO_ENDPOINT=minio
+API_MINIO_PORT=9000
+API_MINIO_USE_SSL=false
+API_MINIO_BUCKET_PREFIX=weshop
+API_UPLOAD_ORPHAN_MIN_AGE_SECONDS=86400
+MINIO_ROOT_USER=<MinIO 独立管理账号>
+MINIO_ROOT_PASSWORD=<MinIO 独立强口令>
+# 可选：为 API 使用独立的受限 MinIO 凭证；留空则 Compose 复用管理凭证
+API_MINIO_ACCESS_KEY=
+API_MINIO_SECRET_KEY=
+
 WX_APPID=<真实小程序 AppID>
 WX_SECRET=<真实小程序 AppSecret>
 
@@ -110,8 +121,8 @@ API_LOG_MAX_FILES=5
 
 - `.env` 已被 Git 忽略，不要提交、转发或在日志中打印其中的密钥。
 - 当前 `.dockerignore` 尚未排除 `.env`。使用远程 Docker Builder 前应先补充忽略规则，避免将密钥发送到远端构建服务；现有 Dockerfile 不会把根 `.env` 复制进镜像。
-- API 镜像设置了 `NODE_ENV=production`。非 MySQL、空 MySQL 密码、默认签名密钥、默认管理员密码或空微信凭证都会使 API 拒绝启动。
-- API 启动时通过 `prisma migrate deploy` 应用 `apps/api/prisma/migrations` 中的表结构迁移；升级前仍须分别备份数据库与上传文件，并先在测试环境验证迁移。
+- API 镜像设置了 `NODE_ENV=production`。空 MySQL 密码、默认签名密钥、默认管理员密码、空微信凭证或缺失 MinIO 配置都会使 API 拒绝启动。
+- API 启动时通过 `prisma migrate deploy` 应用 `apps/api/prisma/migrations` 中的表结构迁移，并检查、创建三个 MinIO 桶；升级前仍须分别备份数据库与图片桶，并先在测试环境验证迁移。
 - 从 Prisma 改造前的旧版 WeShop 数据库首次升级时，需先备份，再在应用目录执行一次 `pnpm --filter api exec prisma migrate resolve --applied 20261125000000_init` 建立迁移基线，然后正常启动。**空库不要执行该命令**，空库由首次启动自动建表。
 - 管理员账号只在 `admins` 表为空时初始化。已有数据库后再修改 `API_ADMIN_USERNAME` 或 `API_ADMIN_PASSWORD`，**不会修改已存在的管理员**。
 - 首次登录后台后应立即通过“修改密码”功能更换初始密码。
@@ -139,6 +150,7 @@ docker compose up -d --build
 - `weshop-api`：多阶段构建，通过 `pnpm deploy --prod` 裁剪运行依赖，以非 root 的 `node` 用户运行。
 - `weshop-web`：先产出 `apps/web/dist`，再复制到 Nginx 运行镜像。
 - `mysql:8.4`：官方 MySQL 镜像，健康通过后 API 才启动。
+- `cgr.dev/chainguard/minio@sha256:…`：固定 digest 的 MinIO 镜像，使用 `mc ready local` 健康检查；镜像与桶数据均不包含在 Web/API 镜像中。
 
 `docker compose config --quiet` 只校验配置；不要使用未脱敏的 `docker compose config` 输出作为公开日志，因为其中可能包含环境变量值。
 
@@ -163,10 +175,12 @@ curl --head http://127.0.0.1:8080/
 1. 浏览器打开管理后台并使用初始管理员登录。
 2. 立即修改管理员密码，再验证旧登录态失效、新密码可登录。
 3. 验证商品、分类、订单等核心业务页面。
-4. 上传一张图片，确认可以经 `/uploads/...` 正常访问。
-5. 重建 API 容器后再次检查数据库与上传图片，确认 `/data` 持久化有效。
+4. 分别上传头像、商品图和站点图，确认返回 `/uploads/avatar/...`、`/uploads/product/...`、`/uploads/settings/...` 且均可访问。
+5. 重建 API 与 MinIO 容器后再次检查数据库和三张图片，确认 `minio-data` 持久化有效；MinIO 控制台只能通过 `http://127.0.0.1:9001` 在服务器本机或 SSH 隧道访问。
 
 `/api/healthy` 只检查 Node 进程是否响应，不查询数据库，因此健康检查通过不等于全部业务验收通过。
+
+后台“孤儿图片清理”只处理超过 `API_UPLOAD_ORPHAN_MIN_AGE_SECONDS`（默认 24 小时）且仍无引用的对象，并在每批删除前重新查询引用。生产环境不要把宽限期设为 0；商品删除后的定向清理由业务引用保护，不受该宽限期影响。
 
 ## 4. 配置域名与 HTTPS
 
@@ -266,6 +280,43 @@ docker compose up -d --build
 
 代码回滚不会自动回滚数据库变更。如果新版本已经迁移或写入不兼容数据，需要同时恢复升级前备份，并先在同版本测试环境验证恢复流程。
 
+### 5.3 从本地上传目录升级到 MinIO
+
+全新部署无需执行本节。旧版本仍有 `/data/uploads` 和 `weshop_api-data` 时，必须先备份 MySQL 与该卷，在维护窗口停止业务写入，再执行一次性数据迁移：
+
+```bash
+cd /opt/weshop
+# 先确认旧卷存在；卷名受 COMPOSE_PROJECT_NAME 影响
+docker volume inspect weshop_api-data
+docker compose stop web api
+docker compose up -d mysql minio
+docker compose build api
+
+docker compose run --rm --no-deps \
+  -v weshop_api-data:/legacy-uploads:ro \
+  -e API_LEGACY_UPLOAD_DIR=/legacy-uploads/uploads \
+  api pnpm uploads:migrate
+
+docker compose up -d --build
+```
+
+也可以在能同时访问 MySQL、MinIO 和旧目录的 Node 24 环境中直接执行：
+
+```bash
+API_LEGACY_UPLOAD_DIR=/绝对路径/server/uploads pnpm --filter api uploads:migrate
+```
+
+脚本行为与验收要求：
+
+- 按数据库引用把用户/管理员头像迁入 `avatars`，商品图、SKU 图和历史订单快照迁入 `products`，当前/默认站点 Logo 与 favicon 迁入 `settings`。
+- 支持旧静态服务的查询串、百分号编码、大小写/下划线文件名和子目录；非规范文件名使用确定性哈希对象名，规范旧文件保留原名。
+- 所有 URL、源文件和符号链接先统一预检，任一无效都会在首次复制/更新前终止；随后先复制并通过对象大小校验，再更新数据库 URL。
+- 同一类型、同一目标对象的多处引用只复制一次；可重复执行，已迁移的类型化 URL 会跳过，失败时修复原因后重跑。
+- 不自动删除旧源文件；无业务引用的旧孤儿图片只报告数量，不复制、不删除。
+- 启动后按第 3.4 节验证三类新上传，并重点检查旧商品、历史订单、用户头像和站点设置图片。
+
+确认全部回归通过后，先离线归档旧 `api-data`，再由运维手动移除旧卷。不要在验证前删除。若迁移后需要回滚旧代码，必须同时恢复迁移前的 MySQL 备份和旧上传卷，因为旧代码无法读取新的分桶 URL。
+
 ## 6. 打包产物与其他交付方式
 
 ### 6.1 单独打包管理后台
@@ -309,7 +360,7 @@ pnpm --filter miniprogram build:weapp
 cd /opt/weshop
 docker compose build
 docker compose config --images
-docker save -o weshop-images.tar weshop-api weshop-web mysql:8.4
+docker save -o weshop-images.tar $(docker compose config --images)
 gzip weshop-images.tar
 ```
 
@@ -323,68 +374,84 @@ docker compose config --quiet
 docker compose up -d --no-build
 ```
 
-镜像包不包含 `.env`，也不包含 `api-data`、`mysql-data` 数据卷。环境变量和业务数据必须分别安全传输、备份。
+镜像包不包含 `.env`，也不包含 `minio-data`、`mysql-data` 数据卷。环境变量、业务数据库和图片桶必须分别安全传输、备份。
 
 ## 7. 数据、备份与日志
 
 ### 7.1 持久化内容
 
-使用 `COMPOSE_PROJECT_NAME=weshop` 时，实际卷名为 `weshop_mysql-data` 与 `weshop_api-data`：
+使用 `COMPOSE_PROJECT_NAME=weshop` 时，实际卷名为 `weshop_mysql-data` 与 `weshop_minio-data`：
 
 ```bash
 docker volume inspect weshop_mysql-data
-docker volume inspect weshop_api-data
+docker volume inspect weshop_minio-data
 ```
 
 | 位置 | 内容 |
 | --- | --- |
-| MySQL 容器 `/var/lib/mysql` | 商品、账户、订单、地址等业务数据 |
-| API 容器 `/data/uploads/` | 用户与管理员上传的图片 |
+| MySQL 容器 `/var/lib/mysql` | 商品、账户、订单、地址等业务数据及图片 URL |
+| MinIO 容器 `/data` | `weshop-avatars`、`weshop-products`、`weshop-settings` 三个桶中的图片对象 |
 
-MySQL 使用 `mysqldump --single-transaction` 做一致性逻辑备份；上传文件在同一停机窗口打包。不要直接复制运行中的 MySQL 数据目录作为唯一备份。
+MySQL 使用 `mysqldump --single-transaction` 做一致性逻辑备份；图片通过 `mc mirror` 按桶导出。不要直接复制运行中的 MySQL 或 MinIO 数据目录作为唯一备份。
 
 ### 7.2 冷备份
+
+以下命令停止 Web/API 写入，但保持 MySQL、MinIO 运行以执行一致性导出。桶名前缀如非 `weshop`，脚本会读取同一 Compose 环境中的 `API_MINIO_BUCKET_PREFIX`：
 
 ```bash
 cd /opt/weshop
 mkdir -p backups
 backup_suffix="$(date +%Y%m%d-%H%M%S)"
 mysql_backup="mysql-$backup_suffix.sql"
-uploads_backup="api-data-$backup_suffix.tar.gz"
+minio_backup="minio-$backup_suffix"
+mkdir -p "backups/$minio_backup"
 
 docker compose stop web api
 docker compose exec -T mysql sh -c 'exec mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" --single-transaction --quick --routines --triggers --hex-blob --set-gtid-purged=OFF --default-character-set=utf8mb4 "$MYSQL_DATABASE"' > "backups/$mysql_backup"
-docker run --rm \
-  -v weshop_api-data:/data:ro \
-  -v "$PWD/backups":/backup \
-  alpine sh -c "tar czf /backup/$uploads_backup -C /data ."
+docker compose run --rm --no-deps --user root \
+  -v "$PWD/backups/$minio_backup:/backup" \
+  --entrypoint sh minio -c '
+    mc alias set source http://minio:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null || exit 1
+    for suffix in avatars products settings; do
+      bucket="${API_MINIO_BUCKET_PREFIX:-weshop}-$suffix"
+      mc mirror "source/$bucket" "/backup/$bucket" || exit 1
+    done
+  '
 docker compose up -d
 
 test -s "backups/$mysql_backup"
-ls -lh "backups/$mysql_backup" "backups/$uploads_backup"
+test -d "backups/$minio_backup"
+ls -lh "backups/$mysql_backup"
+find "backups/$minio_backup" -maxdepth 2 -type f
 curl --fail http://127.0.0.1:8080/api/healthy
 ```
 
-备份包含账户、订单、地址等敏感数据，应加密存储、限制访问并定期复制到服务器之外。应定期做恢复演练，而不是只检查备份文件是否存在。
+备份包含账户、订单、地址等敏感数据，应加密存储、限制访问并定期复制到服务器之外。空桶没有文件属于正常情况；还应检查命令退出码并定期做恢复演练，而不是只检查备份目录存在。
 
 ### 7.3 恢复
 
-**恢复会重建目标数据库并清空上传文件卷。执行前必须另存当前备份，并先在测试环境验证备份包。** 将两个文件名替换为同一批次实际文件：
+**恢复会重建目标数据库，并以备份内容覆盖、清理三个目标桶。执行前必须另存当前备份，并先在测试环境验证。** 将两个名称替换为同一批次实际备份：
 
 ```bash
 cd /opt/weshop
 mysql_backup="backups/mysql-YYYYMMDD-HHMMSS.sql"
-uploads_backup="api-data-YYYYMMDD-HHMMSS.tar.gz"
+minio_backup="backups/minio-YYYYMMDD-HHMMSS"
 test -s "$mysql_backup"
-test -s "backups/$uploads_backup"
+test -d "$minio_backup"
 
 docker compose stop web api
 docker compose exec -T mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e "DROP DATABASE IF EXISTS \`$MYSQL_DATABASE\`; CREATE DATABASE \`$MYSQL_DATABASE\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"'
 docker compose exec -T mysql sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"' < "$mysql_backup"
-docker run --rm \
-  -v weshop_api-data:/data \
-  -v "$PWD/backups":/backup:ro \
-  alpine sh -c "find /data -mindepth 1 -maxdepth 1 -exec rm -rf {} + && tar xzf /backup/$uploads_backup -C /data && chown -R 1000:1000 /data"
+docker compose run --rm --no-deps --user root \
+  -v "$PWD/$minio_backup:/backup:ro" \
+  --entrypoint sh minio -c '
+    mc alias set target http://minio:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null || exit 1
+    for suffix in avatars products settings; do
+      bucket="${API_MINIO_BUCKET_PREFIX:-weshop}-$suffix"
+      mc mb --ignore-existing "target/$bucket" || exit 1
+      mc mirror --overwrite --remove "/backup/$bucket" "target/$bucket" || exit 1
+    done
+  '
 docker compose up -d
 docker compose ps
 curl --fail http://127.0.0.1:8080/api/healthy
@@ -400,6 +467,7 @@ docker compose ps
 docker compose logs -f --tail=200 api
 docker compose logs -f --tail=200 web
 docker compose logs -f --tail=200 mysql
+docker compose logs -f --tail=200 minio
 
 # 重启全部默认服务（只重启现有容器，不重新构建镜像）
 docker compose restart
