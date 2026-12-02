@@ -120,6 +120,12 @@ const settingsRoute = createRoute({
   component: lazyRouteComponent(() => import('@/pages/SystemSettings')),
 })
 
+const resourcesRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: '/resources',
+  component: lazyRouteComponent(() => import('@/pages/Resources')),
+})
+
 const changePasswordRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/change-password',
@@ -144,6 +150,7 @@ const routeTree = rootRoute.addChildren([
     dashboardRoute,
     adminUsersRoute,
     settingsRoute,
+    resourcesRoute,
     changePasswordRoute,
     notFoundRoute,
   ]),

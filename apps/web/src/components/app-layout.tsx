@@ -4,6 +4,7 @@ import { Link, Outlet, useLocation, useNavigate } from '@tanstack/react-router'
 import {
   BarChart3,
   ChevronDown,
+  Images,
   KeyRound,
   LogOut,
   Menu,
@@ -45,7 +46,7 @@ import { clearToken } from '@/lib/auth'
 import { useSystemSettings } from '@/lib/system-settings'
 import { cn } from '@/lib/utils'
 
-type RoutePath = '/' | '/dashboard' | '/categories' | '/users' | '/orders' | '/shipments' | '/shipping-integration' | '/settings' | '/admin-users'
+type RoutePath = '/' | '/dashboard' | '/categories' | '/users' | '/orders' | '/shipments' | '/shipping-integration' | '/settings' | '/resources' | '/admin-users'
 
 interface NavItem {
   to: RoutePath
@@ -67,6 +68,7 @@ const ORDERS: NavItem = { to: '/orders', label: '订单管理', description: '�
 const SHIPMENTS: NavItem = { to: '/shipments', label: '快递管理', description: '包裹、运单与真实轨迹', icon: Truck }
 const INTEGRATION: NavItem = { to: '/shipping-integration', label: '快递对接', description: '快递100服务与查询配置', icon: PlugZap }
 const SETTINGS: NavItem = { to: '/settings', label: '系统设置', description: '商城品牌与基础信息', icon: Settings }
+const RESOURCES: NavItem = { to: '/resources', label: '资源管理', description: '图片引用状态与安全清理', icon: Images }
 const ADMIN_USERS: NavItem = { to: '/admin-users', label: '后台用户', description: '后台登录账号与状态', icon: ShieldCheck }
 
 const NAV_ENTRIES: NavEntry[] = [
@@ -75,7 +77,7 @@ const NAV_ENTRIES: NavEntry[] = [
   USERS,
   ORDERS,
   { ...SHIPMENTS, children: [SHIPMENTS, INTEGRATION] },
-  { ...SETTINGS, children: [SETTINGS, ADMIN_USERS] },
+  { ...SETTINGS, children: [SETTINGS, RESOURCES, ADMIN_USERS] },
 ]
 
 const MOBILE_SECTIONS = [
@@ -83,7 +85,7 @@ const MOBILE_SECTIONS = [
   { label: '商品与库存', items: [PRODUCTS, CATEGORIES] },
   { label: '用户与订单', items: [USERS, ORDERS] },
   { label: '快递履约', items: [SHIPMENTS, INTEGRATION] },
-  { label: '系统', items: [SETTINGS, ADMIN_USERS] },
+  { label: '系统', items: [SETTINGS, RESOURCES, ADMIN_USERS] },
 ] as const
 
 const FLAT_NAV_ITEMS = NAV_ENTRIES.flatMap(entry => entry.children ?? [entry])
@@ -114,10 +116,12 @@ function navigationTriggerClass(active: boolean): string {
 }
 
 function DesktopNavigation({ pathname, isSuperAdmin }: { pathname: string, isSuperAdmin: boolean }) {
-  // 普通后台账号的系统入口保持单链接，主账号才可看到后台用户子菜单
+  // 普通后台账号仍可使用系统设置和资源管理，但看不到主账号专属的后台用户入口
   const entries: NavEntry[] = isSuperAdmin
     ? NAV_ENTRIES
-    : NAV_ENTRIES.map((entry): NavEntry => entry.to === SETTINGS.to ? SETTINGS : entry)
+    : NAV_ENTRIES.map((entry): NavEntry => entry.to === SETTINGS.to
+        ? { ...entry, children: entry.children?.filter(item => item.to !== ADMIN_USERS.to) }
+        : entry)
 
   return (
     <nav className="hidden min-w-0 flex-1 items-center justify-center gap-1 xl:flex" aria-label="主导航">

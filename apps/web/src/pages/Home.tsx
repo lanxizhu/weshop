@@ -6,6 +6,7 @@ import type {
   ProductStats,
   SortOrder,
 } from '@weshop/shared'
+import { Link } from '@tanstack/react-router'
 import { LOW_STOCK_THRESHOLD } from '@weshop/shared'
 import {
   Archive,
@@ -15,7 +16,6 @@ import {
   Copy,
   Download,
   Eye,
-  ImageOff,
   Minus,
   Package,
   Pencil,
@@ -68,7 +68,6 @@ import {
   adjustStock,
   batchDeleteProducts,
   batchSetProductStatus,
-  cleanupUploads,
   createProduct,
   deleteProduct,
   downloadProductsCsv,
@@ -112,8 +111,6 @@ export default function Home() {
   const [batchDeleting, setBatchDeleting] = useState(false)
   const [adjustingId, setAdjustingId] = useState<number | null>(null)
   const [viewingId, setViewingId] = useState<number | null>(null)
-  const [cleanupConfirming, setCleanupConfirming] = useState(false)
-  const [cleaningUp, setCleaningUp] = useState(false)
 
   // 详情抽屉展示数据直接取自当前列表，库存调整等操作可实时同步
   const viewing = viewingId == null ? null : (products.find(p => p.id === viewingId) ?? null)
@@ -282,22 +279,6 @@ export default function Home() {
     }
   }
 
-  async function handleCleanupUploads() {
-    setCleaningUp(true)
-    try {
-      const { deleted, freedBytes } = await cleanupUploads()
-      const mb = (freedBytes / 1024 / 1024).toFixed(2)
-      toast.success(`清理完成：删除 ${deleted} 个文件，释放 ${mb} MB`)
-      setCleanupConfirming(false)
-    }
-    catch (e) {
-      toast.error(e instanceof Error ? e.message : '清理失败')
-    }
-    finally {
-      setCleaningUp(false)
-    }
-  }
-
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
   const allPageSelected = products.length > 0 && products.every(p => selected.has(p.id))
 
@@ -446,9 +427,8 @@ export default function Home() {
               <Download className="mr-1 h-4 w-4" />
               导出 CSV
             </Button>
-            <Button variant="outline" size="sm" className="h-9" onClick={() => setCleanupConfirming(true)}>
-              <ImageOff className="mr-1 h-4 w-4" />
-              清理图片
+            <Button variant="outline" asChild>
+              <Link to="/resources">资源管理</Link>
             </Button>
             <Button
               onClick={() => {
@@ -808,22 +788,6 @@ export default function Home() {
         </AlertDialogContent>
       </AlertDialog>
 
-      <AlertDialog open={cleanupConfirming} onOpenChange={setCleanupConfirming}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>清理未使用的图片？</AlertDialogTitle>
-            <AlertDialogDescription>
-              将扫描三个 MinIO 图片桶，删除已超过 24 小时且未被商品、规格、订单快照、系统设置、管理员或用户头像引用的图片对象；每批删除前会复核引用，此操作无法撤销。
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={cleaningUp}>取消</AlertDialogCancel>
-            <AlertDialogAction onClick={handleCleanupUploads} disabled={cleaningUp}>
-              {cleaningUp ? '清理中…' : '开始清理'}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </>
   )
 }

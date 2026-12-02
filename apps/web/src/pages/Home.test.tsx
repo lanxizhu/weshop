@@ -8,7 +8,6 @@ vi.mock('@/lib/api', () => ({
   adjustStock: vi.fn(),
   batchDeleteProducts: vi.fn(),
   batchSetProductStatus: vi.fn(),
-  cleanupUploads: vi.fn(),
   createProduct: vi.fn(),
   deleteProduct: vi.fn(),
   downloadProductsCsv: vi.fn(),
@@ -19,6 +18,10 @@ vi.mock('@/lib/api', () => ({
   onServerRecover: vi.fn(),
   setProductStatus: vi.fn(),
   updateProduct: vi.fn(),
+}))
+
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({ to, children }: { to: string, children: React.ReactNode }) => <a href={to}>{children}</a>,
 }))
 
 vi.mock('@/components/product-detail-drawer', () => ({

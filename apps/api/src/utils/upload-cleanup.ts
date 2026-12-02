@@ -1,3 +1,4 @@
+import type { UploadResourceReference, UploadResourceReferenceSource } from '@weshop/shared'
 import { UPLOAD_ORPHAN_MIN_AGE_SECONDS } from '../config.js'
 import { getDb } from '../db.js'
 import { logger } from '../logger.js'
@@ -7,13 +8,25 @@ import {
   isMissingUploadError,
   listUploads,
   parseUploadUrl,
+  statUpload,
 } from '../services/upload-storage.js'
 import type { StoredUpload, UploadReference } from '../services/upload-storage.js'
 
 const IO_BATCH_SIZE = 16
 const managedUpload = { startsWith: '/uploads/' }
 
-async function getUploadReferences(): Promise<Set<string>> {
+export type UploadUsageMap = Map<string, UploadResourceReference[]>
+
+function addUsage(usages: UploadUsageMap, url: string, source: UploadResourceReferenceSource): void {
+  const references = usages.get(url) ?? []
+  const existing = references.find(item => item.source === source)
+  if (existing) existing.count += 1
+  else references.push({ source, count: 1 })
+  usages.set(url, references)
+}
+
+/** 一次读取所有可能引用上传对象的业务表，资源列表与删除复核共用同一口径 */
+export async function getUploadUsages(): Promise<UploadUsageMap> {
   const [images, skus, users, admins, orderItems, settings, defaults] = await Promise.all([
     getDb().productImage.findMany({ where: { url: managedUpload }, select: { url: true } }),
     getDb().productSku.findMany({ where: { image: managedUpload }, select: { image: true } }),
@@ -29,16 +42,25 @@ async function getUploadReferences(): Promise<Set<string>> {
       select: { value: true },
     }),
   ])
-  const urls = [
-    ...images.map((row) => row.url),
-    ...skus.map((row) => row.image),
-    ...users.map((row) => row.avatar_url),
-    ...admins.map((row) => row.avatar_url),
-    ...orderItems.map((row) => row.product_image),
-    ...settings.map((row) => row.value),
-    ...defaults.map((row) => row.value),
+
+  const usages: UploadUsageMap = new Map()
+  const rows: Array<readonly [UploadResourceReferenceSource, string[]]> = [
+    ['product_image', images.map(row => row.url)],
+    ['product_sku', skus.map(row => row.image)],
+    ['user_avatar', users.map(row => row.avatar_url)],
+    ['admin_avatar', admins.map(row => row.avatar_url)],
+    ['order_item', orderItems.map(row => row.product_image)],
+    ['system_setting', settings.map(row => row.value)],
+    ['system_setting_default', defaults.map(row => row.value)],
   ]
-  return new Set(urls)
+  for (const [source, urls] of rows) {
+    for (const url of urls) addUsage(usages, url, source)
+  }
+  return usages
+}
+
+async function getUploadReferences(): Promise<Set<string>> {
+  return new Set((await getUploadUsages()).keys())
 }
 
 async function removeObject(reference: UploadReference | StoredUpload): Promise<boolean> {
@@ -71,11 +93,42 @@ export async function deleteUploads(urls: string[]): Promise<number> {
   return deleted
 }
 
+export type DeleteUnusedUploadResult =
+  | { status: 'deleted', freedBytes: number, references: [] }
+  | { status: 'missing', freedBytes: 0, references: [] }
+  | { status: 'in_use', freedBytes: 0, references: UploadResourceReference[] }
+
+/** 单个资源删除不受孤儿清理宽限期限制，但必须在实际删除前重新检查全部业务引用 */
+export async function deleteUnusedUpload(reference: UploadReference): Promise<DeleteUnusedUploadResult> {
+  let size: number
+  try {
+    const stat = await statUpload(reference.type, reference.objectName)
+    if (!stat) return { status: 'missing', freedBytes: 0, references: [] }
+    size = stat.size
+  }
+  catch (error) {
+    if (isMissingUploadError(error)) return { status: 'missing', freedBytes: 0, references: [] }
+    throw error
+  }
+
+  const references = (await getUploadUsages()).get(reference.url) ?? []
+  if (references.length > 0) return { status: 'in_use', freedBytes: 0, references }
+
+  try {
+    await deleteUpload(reference)
+  }
+  catch (error) {
+    if (isMissingUploadError(error)) return { status: 'missing', freedBytes: 0, references: [] }
+    throw error
+  }
+  return { status: 'deleted', freedBytes: size, references: [] }
+}
+
 /** 仅清理超过宽限期且全库无引用的孤儿对象；每批删除前复核引用 */
 export async function cleanupOrphanUploads(): Promise<{ deleted: number, freedBytes: number }> {
   const [referenced, objects] = await Promise.all([getUploadReferences(), listUploads()])
   const candidates = objects.filter(object =>
-    !referenced.has(object.url) && hasReachedCleanupAge(object.lastModified, UPLOAD_ORPHAN_MIN_AGE_SECONDS)
+    !referenced.has(object.url) && hasReachedCleanupAge(object.lastModified, UPLOAD_ORPHAN_MIN_AGE_SECONDS),
   )
 
   let deleted = 0

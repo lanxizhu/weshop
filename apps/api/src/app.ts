@@ -8,6 +8,7 @@ import { adminAuthRouter } from './routes/admin-auth.js'
 import { adminOrdersRouter } from './routes/admin-orders.js'
 import { adminShipmentsRouter } from './routes/admin-shipments.js'
 import { adminShippingIntegrationRouter } from './routes/admin-shipping-integration.js'
+import { adminUploadsRouter } from './routes/admin-uploads.js'
 import { adminUsersRouter } from './routes/admin-users.js'
 import { authRouter } from './routes/auth.js'
 import { cartRouter } from './routes/cart.js'
@@ -19,7 +20,6 @@ import { settingsRouter } from './routes/settings.js'
 import { statsRouter } from './routes/stats.js'
 import { uploadsContentRouter, uploadsRouter } from './routes/uploads.js'
 import { usersRouter } from './routes/users.js'
-import { cleanupOrphanUploads } from './utils/upload-cleanup.js'
 
 export function createApp() {
   const app = express()
@@ -51,10 +51,7 @@ export function createApp() {
   app.use('/api/admin/shipments', requireAdmin, adminShipmentsRouter)
   app.use('/api/admin/shipping-integration', requireAdmin, adminShippingIntegrationRouter)
   app.use('/api/admin/stats', requireAdmin, statsRouter)
-  // 清理三个 MinIO 桶中全库无引用的孤儿图片，返回 { deleted, freedBytes }
-  app.post('/api/admin/uploads/cleanup', requireAdmin, async (_req, res) => {
-    res.json(await cleanupOrphanUploads())
-  })
+  app.use('/api/admin/uploads', requireAdmin, adminUploadsRouter)
 
   app.use((_req, res) => {
     res.status(404).json({ errors: ['接口不存在'] })

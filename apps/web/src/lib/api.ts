@@ -27,6 +27,9 @@ import type {
   StockLog,
   SystemSettings,
   SystemSettingsInput,
+  UploadResourceListParams,
+  UploadResourceListResult,
+  UploadResourceType,
   User,
   UserDetail,
   UserListParams,
@@ -612,9 +615,32 @@ export function fetchDashboard(days: 7 | 30) {
   return request<DashboardStats>(`/admin/stats/dashboard?days=${days}`)
 }
 
-// ---------- 维护（管理端） ----------
+// ---------- 静态资源（管理端） ----------
 
-/** 清理无人引用的上传图片，返回删除数量与释放字节数 */
+export function fetchUploadResources(params: UploadResourceListParams) {
+  const q = new URLSearchParams()
+  if (params.keyword)
+    q.set('keyword', params.keyword)
+  if (params.type && params.type !== 'all')
+    q.set('type', params.type)
+  if (params.usage && params.usage !== 'all')
+    q.set('usage', params.usage)
+  if (params.page)
+    q.set('page', String(params.page))
+  if (params.pageSize)
+    q.set('pageSize', String(params.pageSize))
+  return request<UploadResourceListResult>(`/admin/uploads?${q.toString()}`)
+}
+
+/** 服务端会在删除前复核全部业务引用；仍被使用时返回 409 */
+export function deleteUploadResource(type: UploadResourceType, objectName: string) {
+  return request<{ deleted: boolean, freedBytes: number }>(
+    `/admin/uploads/${encodeURIComponent(type)}/${encodeURIComponent(objectName)}`,
+    { method: 'DELETE' },
+  )
+}
+
+/** 清理超过宽限期且无人引用的上传图片，返回删除数量与释放字节数 */
 export function cleanupUploads() {
   return request<{ deleted: number, freedBytes: number }>('/admin/uploads/cleanup', { method: 'POST' })
 }

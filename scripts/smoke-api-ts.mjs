@@ -1685,6 +1685,10 @@ let uploadedUrl
 
   const noTokenClean = await fetch(`${BASE}/api/admin/uploads/cleanup`, { method: 'POST' })
   check('POST /admin/uploads/cleanup 无 token 401', noTokenClean.status === 401)
+  const noTokenResourceList = await fetch(`${BASE}/api/admin/uploads`)
+  check('GET /admin/uploads 无 token 401', noTokenResourceList.status === 401)
+  const noTokenResourceDelete = await fetch(`${BASE}/api/admin/uploads/settings/missing.png`, { method: 'DELETE' })
+  check('DELETE /admin/uploads/:type/:objectName 无 token 401', noTokenResourceDelete.status === 401)
 
   const faviconFd = new FormData()
   faviconFd.append('file', new Blob([PNG], { type: 'image/png' }), 'system-favicon.png')
@@ -1705,6 +1709,68 @@ let uploadedUrl
     faviconUpload.status === 201 && faviconUrl.startsWith('/uploads/') && faviconSetting.status === 200 &&
       faviconDefault.status === 200
   )
+
+  const faviconObjectName = faviconUrl.split('/').pop()
+  const usedResourceResponse = await fetch(
+    `${BASE}/api/admin/uploads?type=settings&usage=used&keyword=${encodeURIComponent(faviconObjectName)}`,
+    { headers: adminAuth }
+  )
+  const usedResourceBody = await j(usedResourceResponse)
+  const usedResource = usedResourceBody.resources?.find((resource) => resource.url === faviconUrl)
+  check(
+    'GET /admin/uploads 返回资源使用状态与当前/默认设置引用',
+    usedResourceResponse.status === 200 && usedResourceBody.total === 1 && usedResource?.inUse === true &&
+      usedResource?.referenceCount === 2 &&
+      ['system_setting', 'system_setting_default'].every((source) =>
+        usedResource?.references?.some((reference) => reference.source === source && reference.count === 1)
+      ) && usedResourceBody.stats?.total >= 1,
+    JSON.stringify(usedResource)
+  )
+  const usedResourceDelete = await fetch(`${BASE}${faviconUrl.replace('/uploads/', '/api/admin/uploads/')}`, {
+    method: 'DELETE', headers: adminAuth,
+  })
+  const usedResourceDeleteBody = await j(usedResourceDelete)
+  check(
+    'DELETE /admin/uploads 使用中资源返回 409 且保留对象',
+    usedResourceDelete.status === 409 && usedResourceDeleteBody.inUse === true &&
+      usedResourceDeleteBody.referenceCount === 2 &&
+      (await fetch(`${BASE}${faviconUrl}`)).status === 200,
+    JSON.stringify(usedResourceDeleteBody)
+  )
+
+  const orphanFd = new FormData()
+  orphanFd.append('file', new Blob([PNG], { type: 'image/png' }), 'manual-orphan.png')
+  const orphanUpload = await fetch(`${BASE}/api/uploads/product`, {
+    method: 'POST', headers: { Authorization: adminAuth.Authorization }, body: orphanFd,
+  })
+  const orphanUrl = (await j(orphanUpload)).url ?? ''
+  const orphanObjectName = orphanUrl.split('/').pop() ?? ''
+  const unusedResourceResponse = await fetch(
+    `${BASE}/api/admin/uploads?type=product&usage=unused&keyword=${encodeURIComponent(orphanObjectName)}`,
+    { headers: adminAuth }
+  )
+  const unusedResourceBody = await j(unusedResourceResponse)
+  const unusedResource = unusedResourceBody.resources?.find((resource) => resource.url === orphanUrl)
+  check(
+    'GET /admin/uploads 可按未使用状态和文件名筛选',
+    orphanUpload.status === 201 && unusedResourceResponse.status === 200 && unusedResourceBody.total === 1 &&
+      unusedResource?.inUse === false && unusedResource?.referenceCount === 0 && unusedResource?.size === PNG.length,
+    JSON.stringify(unusedResource)
+  )
+  const orphanDelete = await fetch(`${BASE}${orphanUrl.replace('/uploads/', '/api/admin/uploads/')}`, {
+    method: 'DELETE', headers: adminAuth,
+  })
+  const orphanDeleteBody = await j(orphanDelete)
+  check(
+    'DELETE /admin/uploads 未使用资源删除成功并返回释放字节数',
+    orphanDelete.status === 200 && orphanDeleteBody.deleted === true && orphanDeleteBody.freedBytes === PNG.length &&
+      (await fetch(`${BASE}${orphanUrl}`)).status === 404,
+    JSON.stringify(orphanDeleteBody)
+  )
+  const orphanDeleteAgain = await fetch(`${BASE}${orphanUrl.replace('/uploads/', '/api/admin/uploads/')}`, {
+    method: 'DELETE', headers: adminAuth,
+  })
+  check('DELETE /admin/uploads 已删除对象重复删除返回 404', orphanDeleteAgain.status === 404)
 
   const clean = await fetch(`${BASE}/api/admin/uploads/cleanup`, { method: 'POST', headers: adminAuth })
   const cleanBody = await j(clean)
