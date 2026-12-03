@@ -112,7 +112,9 @@ const productSchema = bodyObject({
   ),
   skus: z.preprocess(
     value => value ?? [],
-    z.array(skuSchema, { error: '规格必须是数组' }).min(1, '至少需要 1 个规格')
+    z.array(skuSchema, { error: '规格必须是数组' })
+      .min(1, '至少需要 1 个规格')
+      .max(50, '规格最多 50 个')
   ),
 })
 
@@ -133,6 +135,18 @@ const stockDeltaSchema = bodyObject({
 /** 校验库存调整请求体：delta 为 ±(1..999999) 的整数 */
 export function validateStockDelta(body: unknown): StockDeltaResult {
   return parseWithSchema(stockDeltaSchema, body)
+}
+
+const BATCH_IDS_ERROR = 'ids 必须是非空整数数组'
+const batchIdsSchema = bodyObject({
+  ids: z.array(positiveId(BATCH_IDS_ERROR), { error: BATCH_IDS_ERROR })
+    .min(1, BATCH_IDS_ERROR)
+    .max(100, 'ids 最多 100 条'),
+})
+
+/** 批量命令统一限制为最多 100 个正整数 ID，避免长事务与审计数组被截断。 */
+export function validateBatchIds(body: unknown): ValidationResult<{ ids: number[] }> {
+  return parseWithSchema(batchIdsSchema, body)
 }
 
 export type AddressValidationResult = ValidationResult<AddressInput>

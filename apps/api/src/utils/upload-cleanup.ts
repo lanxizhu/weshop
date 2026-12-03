@@ -63,16 +63,17 @@ async function getUploadReferences(): Promise<Set<string>> {
   return new Set((await getUploadUsages()).keys())
 }
 
-async function removeObject(reference: UploadReference | StoredUpload): Promise<boolean> {
+type RemoveObjectResult = 'deleted' | 'missing' | 'failed'
+
+async function removeObject(reference: UploadReference | StoredUpload): Promise<RemoveObjectResult> {
   try {
     await deleteUpload(reference)
-    return true
+    return 'deleted'
   }
   catch (error) {
-    if (!isMissingUploadError(error)) {
-      logger.warn(`删除 MinIO 图片失败：${reference.url}`, { error: String(error) })
-    }
-    return false
+    if (isMissingUploadError(error)) return 'missing'
+    logger.warn(`删除 MinIO 图片失败：${reference.url}`, { error: String(error) })
+    return 'failed'
   }
 }
 
@@ -88,7 +89,7 @@ export async function deleteUploads(urls: string[]): Promise<number> {
     const referenced = await getUploadReferences()
     const batch = candidates.slice(offset, offset + IO_BATCH_SIZE).filter(item => !referenced.has(item.url))
     const results = await Promise.all(batch.map(removeObject))
-    deleted += results.filter(Boolean).length
+    deleted += results.filter(result => result === 'deleted').length
   }
   return deleted
 }
@@ -124,8 +125,13 @@ export async function deleteUnusedUpload(reference: UploadReference): Promise<De
   return { status: 'deleted', freedBytes: size, references: [] }
 }
 
-/** 仅清理超过宽限期且全库无引用的孤儿对象；每批删除前复核引用 */
-export async function cleanupOrphanUploads(): Promise<{ deleted: number, freedBytes: number }> {
+/** 仅清理超过宽限期且全库无引用的孤儿对象；每批删除前复核引用并保留真实失败数 */
+export async function cleanupOrphanUploads(): Promise<{
+  deleted: number
+  freedBytes: number
+  attempted: number
+  failed: number
+}> {
   const [referenced, objects] = await Promise.all([getUploadReferences(), listUploads()])
   const candidates = objects.filter(object =>
     !referenced.has(object.url) && hasReachedCleanupAge(object.lastModified, UPLOAD_ORPHAN_MIN_AGE_SECONDS),
@@ -133,18 +139,26 @@ export async function cleanupOrphanUploads(): Promise<{ deleted: number, freedBy
 
   let deleted = 0
   let freedBytes = 0
+  let attempted = 0
+  let failed = 0
   for (let offset = 0; offset < candidates.length; offset += IO_BATCH_SIZE) {
     const latestReferences = await getUploadReferences()
     const batch = candidates
       .slice(offset, offset + IO_BATCH_SIZE)
       .filter(object => !latestReferences.has(object.url))
+    attempted += batch.length
     const results = await Promise.all(batch.map(removeObject))
-    for (const [index, removed] of results.entries()) {
+    for (const [index, result] of results.entries()) {
       const object = batch[index]
-      if (!removed || !object) continue
-      deleted += 1
-      freedBytes += object.size
+      if (!object) continue
+      if (result === 'deleted') {
+        deleted += 1
+        freedBytes += object.size
+      }
+      else if (result === 'failed') {
+        failed += 1
+      }
     }
   }
-  return { deleted, freedBytes }
+  return { deleted, freedBytes, attempted, failed }
 }

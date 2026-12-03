@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os'
 import { pipeline } from 'node:stream/promises'
 import { requireAdmin, requireAnyAuth } from '../auth.js'
 import { logger } from '../logger.js'
+import { setOperationError } from '../operation-context.js'
+import { auditRoute, recordOperationBestEffort } from '../operation-log.js'
 import {
   getUpload,
   isMissingUploadError,
@@ -59,19 +61,30 @@ function uploadImage(type: UploadType): RequestHandler {
   return (req, res, next) => {
     upload.single('file')(req, res, (err: unknown) => {
       if (err) {
+        setOperationError('validation_failed')
         const e = err as { code?: string; message?: string }
         const msg = e.code === 'LIMIT_FILE_SIZE' ? '图片不能超过 5MB' : (e.message ?? '上传失败')
         return res.status(400).json({ errors: [msg] })
       }
-      if (!req.file) return res.status(400).json({ errors: ['未收到文件'] })
+      if (!req.file) {
+        setOperationError('validation_failed')
+        return res.status(400).json({ errors: ['未收到文件'] })
+      }
       const file = req.file
       void (async () => {
         try {
           if (!(await hasValidImageContent(file.path, file.mimetype))) {
+            setOperationError('validation_failed')
             return res.status(400).json({ errors: ['图片内容与声明格式不符或文件已损坏'] })
           }
           const objectName = `${randomUUID()}${EXT_BY_MIME[file.mimetype]}`
           const url = await putUpload(type, objectName, createReadStream(file.path), file.size, file.mimetype)
+          // 对象已经可用，审计失败不能把实际上传成功改报为失败
+          await recordOperationBestEffort({
+            result: 'success',
+            target: { type: 'upload', id: `${type}/${objectName}`, name: objectName },
+            metadata: { type, size: file.size, stage: 'object_written' },
+          })
           return res.status(201).json({ url })
         }
         finally {
@@ -87,9 +100,9 @@ function uploadImage(type: UploadType): RequestHandler {
 export const uploadsRouter = Router()
 
 /** 头像允许买家或管理员上传；商品与站点图片仅允许管理员上传 */
-uploadsRouter.post('/avatar', requireAnyAuth, uploadImage('avatar'))
-uploadsRouter.post('/product', requireAdmin, uploadImage('product'))
-uploadsRouter.post('/settings', requireAdmin, uploadImage('settings'))
+uploadsRouter.post('/avatar', requireAnyAuth, auditRoute('resource', 'upload', { type: 'upload' }), uploadImage('avatar'))
+uploadsRouter.post('/product', requireAdmin, auditRoute('resource', 'upload', { type: 'upload' }), uploadImage('product'))
+uploadsRouter.post('/settings', requireAdmin, auditRoute('resource', 'upload', { type: 'upload' }), uploadImage('settings'))
 
 export const uploadsContentRouter = Router()
 

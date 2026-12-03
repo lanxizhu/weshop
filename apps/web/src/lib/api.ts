@@ -14,6 +14,9 @@ import type {
   Category,
   CategoryInput,
   DashboardStats,
+  OperationLogDetailResult,
+  OperationLogListParams,
+  OperationLogListResult,
   Order,
   Product,
   ProductInput,
@@ -298,6 +301,67 @@ export function setAdminUserStatus(id: number, status: AdminStatus) {
 
 export function deleteAdminUser(id: number) {
   return request<{ deleted: boolean }>(`/admin/users/${id}`, { method: 'DELETE' })
+}
+
+// ---------- 操作日志（仅主管理员） ----------
+
+/** 列表与 CSV 导出共用同一套筛选序列化；导出时会移除分页参数。 */
+function operationLogsQuery(params: OperationLogListParams): string {
+  const q = new URLSearchParams()
+  if (params.page)
+    q.set('page', String(params.page))
+  if (params.pageSize)
+    q.set('pageSize', String(params.pageSize))
+  if (params.actorType)
+    q.set('actorType', params.actorType)
+  if (params.actorId)
+    q.set('actorId', String(params.actorId))
+  if (params.module)
+    q.set('module', params.module)
+  if (params.action)
+    q.set('action', params.action)
+  if (params.result)
+    q.set('result', params.result)
+  if (params.targetType)
+    q.set('targetType', params.targetType)
+  if (params.targetId)
+    q.set('targetId', params.targetId)
+  if (params.requestId)
+    q.set('requestId', params.requestId)
+  if (params.startDate)
+    q.set('startDate', params.startDate)
+  if (params.endDate)
+    q.set('endDate', params.endDate)
+  if (params.keyword)
+    q.set('keyword', params.keyword)
+  return q.toString()
+}
+
+export function fetchOperationLogs(params: OperationLogListParams) {
+  return request<OperationLogListResult>(`/admin/operation-logs?${operationLogsQuery(params)}`)
+}
+
+export function fetchOperationLog(id: string) {
+  return request<OperationLogDetailResult>(`/admin/operation-logs/${encodeURIComponent(id)}`)
+}
+
+/** 导出当前筛选条件下最多 5000 条操作日志。 */
+export async function downloadOperationLogsCsv(params: OperationLogListParams): Promise<void> {
+  const { page: _page, pageSize: _pageSize, ...filters } = params
+  const config: AxiosRequestConfig = {
+    method: 'GET',
+    url: `/admin/operation-logs/export.csv?${operationLogsQuery(filters)}`,
+    responseType: 'blob',
+  }
+  await executeWithRetry(config, async () => {
+    const res = await http.request<Blob>(config)
+    const url = URL.createObjectURL(res.data)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'operation-logs.csv'
+    a.click()
+    URL.revokeObjectURL(url)
+  })
 }
 
 // ---------- 系统设置 ----------

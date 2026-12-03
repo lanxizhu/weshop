@@ -174,7 +174,7 @@
 - [ ] **L Web 镜像构建未接收根目录 `VITE_*` 配置**：`apps/web/Dockerfile:13-23` 未复制根 `.env`，也未声明构建参数；`.env.example:29-31` 的 `VITE_API_BASE_URL` 修改不会影响当前 Docker 构建，只有默认 `/api` 同源路径可直接使用。应增加显式构建参数或明确区分本地与镜像配置入口（排查：2026-11-23、2026-11-25）
 - [ ] **L API 文件日志未持久化**：`apps/api/src/logger.ts:11-14` 默认写容器 `/app/logs`，`docker-compose.yml:33-34` 只挂载 `/data`；容器删除或重建后文件日志丢失，标准输出日志仍可经 Docker 查看。应增加独立日志卷或接入集中日志采集，并配置宿主机日志轮转（排查：2026-11-23、2026-11-25）
 - [ ] **L 健康检查不验证数据库**：`apps/api/src/routes/healthy.ts:6-8` 只返回进程存活与 uptime，不执行 `SELECT 1`；MySQL 断连或迁移未完成时容器仍会被标记 healthy，Compose 与负载均衡不会摘除实例。应区分 liveness/readiness，就绪探针至少校验数据库连接（排查：2026-11-25）
-- [ ] **L 本地 `.env` 缺少必填 `MYSQL_ROOT_PASSWORD` 导致 Compose 无法解析**：2026-11-25 执行 `docker compose config --quiet` 直接报 `MYSQL_ROOT_PASSWORD is missing a value`（当前 `.env` 该键为空），`pnpm docker:redeploy` 会在此步失败。`.env` 不入库，但首次部署容易卡住；应在 README/部署文档中明确必填项并提供生成命令，或让脚本在启动前检查空值（排查：2026-11-25）
+- [ ] **L 本地 `.env` 缺少必填 `MYSQL_ROOT_PASSWORD` 导致 Compose 无法解析**：2026-11-25 执行 `docker compose config --quiet` 直接报 `MYSQL_ROOT_PASSWORD is missing a value`（当前 `.env` 该键为空），`pnpm docker:redeploy` 会在此步失败。2026-12-03 执行 `docker compose ps` 仍复现必填变量缺失；本次尝试使用独立临时 Compose 项目运行测试依赖时，本机 Docker daemon 也未运行。`.env` 不入库，但首次部署容易卡住；应在 README/部署文档中明确必填项并提供生成命令，或让脚本在启动前检查空值（排查：2026-11-25、2026-12-03）
 
 ### 批 10 · 商城交易与履约
 
@@ -185,7 +185,7 @@
 
 ### 批 11 · 商家运营与用户体验
 
-- [ ] **M 运营账号分权与操作审计**：2026-11-29 已补主账号专属的后台账号管理，但普通后台账号仍共享其余全部管理权限（`apps/api/src/auth.ts`、`apps/api/src/routes/admin-users.ts`）；库存流水只覆盖库存变更，管理员登录仅按 IP 限流，无失败计数、账号锁定或登录审计。多人运营时继续补按职责授权，并记录登录、发货、退款、商品和关键设置变更的操作者与结果本轮复测工作区操作日志改动时，`pnpm typecheck` 在 `apps/api/src/routes/addresses.ts:70`、`admin-orders.ts:151,189` 与 `products.ts:594,638,673` 共报 6 处错误；109 项单测通过，MySQL + MinIO API 回归通过 241/255，失败场景包括库存回补和订单 CSV 导出（排查：2026-11-24、2026-11-25、2026-11-29、2026-12-03）
+- [ ] **M 运营账号分权与操作审计**：2026-11-29 已补主账号专属的后台账号管理，但普通后台账号仍共享其余全部管理权限（`apps/api/src/auth.ts`、`apps/api/src/routes/admin-users.ts`）；库存流水只覆盖库存变更，管理员登录仅按 IP 限流，无失败计数、账号锁定或登录审计。多人运营时继续补按职责授权，并记录登录、发货、退款、商品和关键设置变更的操作者与结果。2026-12-03 复查已提交的主 API 版本仍无通用操作日志，商品、购物车、订单及其他写操作需按统一事件模型覆盖管理员、用户、系统和匿名登录尝试，设计与接口落点见 `docs/operation-log-design.md`。本轮复测工作区操作日志改动时，`pnpm typecheck` 在 `apps/api/src/routes/addresses.ts:70`、`admin-orders.ts:151,189` 与 `products.ts:594,638,673` 共报 6 处错误；109 项单测通过，MySQL + MinIO API 回归通过 241/255，失败场景包括库存回补和订单 CSV 导出（排查：2026-11-24、2026-11-25、2026-11-29、2026-12-03）
 - [ ] **M 营销活动与首页配置**：首页目前提供搜索、分类与商品浏览（`apps/miniprogram/src/pages/index/index.tsx:88-127`）。运营阶段可补首页 Banner 与推荐位，以及优惠券、满减和活动价；优惠计算、叠加规则及退款分摊统一由服务端处理（排查：2026-11-24、2026-11-25）
 - [ ] **L 商品评价与收藏**：小程序现有页面涵盖浏览、购买、订单和个人资料（`apps/miniprogram/src/app.config.ts:2-14`）。有复购和口碑需求时增加收藏、订单绑定评价和后台审核；积分会员按实际运营需求排期（排查：2026-11-24、2026-11-25）
 
@@ -200,13 +200,14 @@
 
 ## 验收命令
 
-每批改完必须全绿才算完成：
+- 纯文档、设计稿、本台账或 `AGENTS.md` 修改：只核对内容、路径/链接与实际差异，可运行 `git diff --check`；不运行验证测试，也不启动本地 Docker、MySQL、MinIO 等外部依赖。
+- 代码、配置、Prisma schema/migration、脚本或构建/部署文件修改后必须全绿：
 
 ```bash
 pnpm typecheck && pnpm -r lint && pnpm test
-# 涉及 apps/web 的改动再加：
+# 涉及 apps/web 的代码或工程改动再加：
 pnpm build:web
 ```
 
 - 有新行为时同步在 `scripts/smoke-api-ts.mjs` 加回归用例
-- 改 `apps/api` 后必须跑 `pnpm --filter api typecheck`（eslint 已关 TS 感知规则，只有 tsgo 兜底）
+- 修改 `apps/api` 代码后必须跑 `pnpm --filter api typecheck`（eslint 已关 TS 感知规则，只有 tsgo 兜底）

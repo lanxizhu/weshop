@@ -84,6 +84,10 @@ export function toApi<T>(value: T): ApiValue<T> {
   return serialize(value) as ApiValue<T>
 }
 
+export function isInTransaction(): boolean {
+  return transactionContext.getStore() !== undefined
+}
+
 export function inTransaction<T>(fn: () => Promise<T>): Promise<T> {
   if (transactionContext.getStore()) return fn()
   return prisma.$transaction((transaction) => transactionContext.run(transaction, fn))

@@ -2,7 +2,10 @@ import { Router } from 'express'
 import type { Address } from '@weshop/shared'
 import { MAX_ADDRESSES_PER_USER } from '@weshop/shared'
 import { requireAuth } from '../auth.js'
-import { databaseNow, entityId, getDb, inTransaction, toApi } from '../db.js'
+import { databaseNow, entityId, getDb, toApi } from '../db.js'
+import { setOperationError } from '../operation-context.js'
+import { BusinessError } from '../operation-error.js'
+import { auditRoute, inOperationTransaction, recordOperation } from '../operation-log.js'
 import { validateAddress } from '../validate.js'
 
 export const addressesRouter = Router()
@@ -31,19 +34,21 @@ addressesRouter.get('/', async (_req, res) => {
 })
 
 /** 新建地址：首条自动设为默认；显式设默认时清掉旧默认 */
-addressesRouter.post('/', async (req, res) => {
+addressesRouter.post('/', auditRoute('address', 'create'), async (req, res) => {
   const uid = res.locals.uid as number
   const result = validateAddress(req.body)
-  if (result.errors) return res.status(400).json({ errors: result.errors })
-
-  const count = await getDb().address.count({ where: { user_id: entityId(uid) } })
-  if (count >= MAX_ADDRESSES_PER_USER) {
-    return res.status(400).json({ errors: [`地址最多保存 ${MAX_ADDRESSES_PER_USER} 条`] })
+  if (result.errors) {
+    setOperationError('validation_failed')
+    return res.status(400).json({ errors: result.errors })
   }
 
   const input = result.value
-  const isDefault = input.is_default || count === 0
-  const address = await inTransaction(async () => {
+  const address = await inOperationTransaction(async () => {
+    const count = await getDb().address.count({ where: { user_id: entityId(uid) } })
+    if (count >= MAX_ADDRESSES_PER_USER) {
+      throw new BusinessError(400, 'conflict', `地址最多保存 ${MAX_ADDRESSES_PER_USER} 条`)
+    }
+    const isDefault = input.is_default || count === 0
     if (isDefault) {
       await getDb().address.updateMany({ where: { user_id: entityId(uid) }, data: { is_default: 0 } })
     }
@@ -59,29 +64,37 @@ addressesRouter.post('/', async (req, res) => {
         is_default: isDefault ? 1 : 0,
       },
     })
+    await recordOperation({
+      result: 'success',
+      target: { type: 'address', id: created.id },
+      changes: [{ field: 'is_default', before: false, after: isDefault }],
+      metadata: { changed_fields: Object.keys(input), user_id: uid },
+    })
     return toApi(created) as Address
   })
   res.status(201).json({ address })
 })
 
-/** 更新地址（全量字段） */
-addressesRouter.put('/:id', async (req, res) => {
+/** 更新地址（全量字段）；日志只记录默认标记及变更字段名，不复制隐私内容 */
+addressesRouter.put('/:id', auditRoute('address', 'update', { type: 'address', idParam: 'id' }), async (req, res) => {
   const uid = res.locals.uid as number
-  const existing = await getOwnedAddress(uid, req.params.id)
-  if (!existing) return res.status(404).json({ errors: ['地址不存在'] })
-
   const result = validateAddress(req.body)
-  if (result.errors) return res.status(400).json({ errors: result.errors })
+  if (result.errors) {
+    setOperationError('validation_failed')
+    return res.status(400).json({ errors: result.errors })
+  }
 
   const input = result.value
-  await inTransaction(async () => {
+  const address = await inOperationTransaction(async () => {
+    const existing = await getOwnedAddress(uid, req.params.id)
+    if (!existing) throw new BusinessError(404, 'not_found', '地址不存在')
     if (input.is_default) {
       await getDb().address.updateMany({
         where: { user_id: entityId(uid), id: { not: entityId(existing.id) } },
         data: { is_default: 0 },
       })
     }
-    await getDb().address.update({
+    const updated = await getDb().address.update({
       where: { id: entityId(existing.id) },
       data: {
         receiver: input.receiver,
@@ -94,33 +107,45 @@ addressesRouter.put('/:id', async (req, res) => {
         updated_at: databaseNow(),
       },
     })
+    await recordOperation({
+      result: 'success',
+      target: { type: 'address', id: existing.id },
+      changes: [{ field: 'is_default', before: existing.is_default === 1, after: input.is_default === true }],
+      metadata: { changed_fields: Object.keys(input), user_id: uid },
+    })
+    return toApi(updated) as Address
   })
-  res.json({ address: await getOwnedAddress(uid, existing.id) })
+  res.json({ address })
 })
 
 /** 设为默认地址 */
-addressesRouter.patch('/:id/default', async (req, res) => {
+addressesRouter.patch('/:id/default', auditRoute('address', 'set_default', { type: 'address', idParam: 'id' }), async (req, res) => {
   const uid = res.locals.uid as number
-  const existing = await getOwnedAddress(uid, req.params.id)
-  if (!existing) return res.status(404).json({ errors: ['地址不存在'] })
-
-  await inTransaction(async () => {
+  const address = await inOperationTransaction(async () => {
+    const existing = await getOwnedAddress(uid, req.params.id)
+    if (!existing) throw new BusinessError(404, 'not_found', '地址不存在')
     await getDb().address.updateMany({ where: { user_id: entityId(uid) }, data: { is_default: 0 } })
-    await getDb().address.update({
+    const updated = await getDb().address.update({
       where: { id: entityId(existing.id) },
       data: { is_default: 1, updated_at: databaseNow() },
     })
+    await recordOperation({
+      result: 'success',
+      target: { type: 'address', id: existing.id },
+      changes: [{ field: 'is_default', before: existing.is_default === 1, after: true }],
+      metadata: { user_id: uid },
+    })
+    return toApi(updated) as Address
   })
-  res.json({ address: await getOwnedAddress(uid, existing.id) })
+  res.json({ address })
 })
 
 /** 删除地址：删的是默认地址且仍有剩余时，把最新一条提为默认 */
-addressesRouter.delete('/:id', async (req, res) => {
+addressesRouter.delete('/:id', auditRoute('address', 'delete', { type: 'address', idParam: 'id' }), async (req, res) => {
   const uid = res.locals.uid as number
-  const existing = await getOwnedAddress(uid, req.params.id)
-  if (!existing) return res.status(404).json({ errors: ['地址不存在'] })
-
-  await inTransaction(async () => {
+  await inOperationTransaction(async () => {
+    const existing = await getOwnedAddress(uid, req.params.id)
+    if (!existing) throw new BusinessError(404, 'not_found', '地址不存在')
     await getDb().address.delete({ where: { id: entityId(existing.id) } })
     if (existing.is_default === 1) {
       const latest = await getDb().address.findFirst({
@@ -131,6 +156,12 @@ addressesRouter.delete('/:id', async (req, res) => {
         await getDb().address.update({ where: { id: latest.id }, data: { is_default: 1 } })
       }
     }
+    await recordOperation({
+      result: 'success',
+      target: { type: 'address', id: existing.id },
+      changes: [{ field: 'is_default', before: existing.is_default === 1, after: null }],
+      metadata: { user_id: uid },
+    })
   })
   res.json({ ok: true })
 })

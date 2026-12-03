@@ -38,8 +38,10 @@ export interface StockLog {
   reason: "init" | "order" | "cancel" | "adjust";
   /** 关联单号或说明 */
   ref: string;
-  /** 操作者，形如 admin:<aid> / user:<uid> */
+  /** 操作者，形如 admin:<aid> / user:<uid> / system:<task> */
   operator: string;
+  /** 关联的操作日志 ID；历史流水可能为空 */
+  operation_id: string | null;
   created_at: string;
 }
 

@@ -1,8 +1,10 @@
 import { Router } from 'express'
-import type { AdminShipment } from '@weshop/shared'
+import type { AdminShipment, OperationChange } from '@weshop/shared'
 import { SHIPPING_CARRIERS } from '@weshop/shared'
-import { databaseNow, entityId, getDb, inTransaction, toApi } from '../db.js'
+import { databaseNow, entityId, getDb, toApi } from '../db.js'
 import type { Order as OrderRow, Prisma, Shipment as ShipmentRow, ShipmentTrack as ShipmentTrackRow } from '../generated/prisma/client.js'
+import { setOperationError } from '../operation-context.js'
+import { auditRoute, inOperationTransaction, recordOperation, recordOperationBestEffort } from '../operation-log.js'
 import { trackingRefreshRateLimit } from '../rate-limit.js'
 import { refreshShipmentTracking, ShippingIntegrationError } from '../services/shipping-integration.js'
 import { isUniqueConstraintError } from '../utils/prisma-error.js'
@@ -77,18 +79,31 @@ adminShipmentsRouter.get('/', async (req, res) => {
 })
 
 /** 刷新真实轨迹；缓存期内返回已保存节点，不重复调用第三方 */
-adminShipmentsRouter.post('/:id/refresh', trackingRefreshRateLimit, async (req, res) => {
-  try {
-    const result = await refreshShipmentTracking(String(req.params.id))
-    res.json({ ...result, shipment: await getAdminShipment(String(req.params.id)) })
-  }
-  catch (error) {
-    if (error instanceof ShippingIntegrationError) {
-      return res.status(error.statusCode).json({ errors: [error.message] })
+adminShipmentsRouter.post(
+  '/:id/refresh',
+  auditRoute('shipment', 'refresh', { type: 'shipment', idParam: 'id' }),
+  trackingRefreshRateLimit,
+  async (req, res) => {
+    try {
+      const result = await refreshShipmentTracking(String(req.params.id))
+      // 第三方调用与轨迹保存无法纳入本地审计事务，审计失败仍返回真实刷新结果
+      // 先固定业务结果，后续响应查询异常不能把已完成的刷新改记为失败
+      await recordOperationBestEffort({
+        result: 'success',
+        target: { type: 'shipment', id: String(req.params.id) },
+        metadata: { refreshed: result.refreshed },
+      })
+      res.json({ ...result, shipment: await getAdminShipment(String(req.params.id)) })
     }
-    throw error
-  }
-})
+    catch (error) {
+      if (error instanceof ShippingIntegrationError) {
+        setOperationError(error.statusCode === 404 ? 'not_found' : error.statusCode === 502 ? 'upstream_error' : 'invalid_state')
+        return res.status(error.statusCode).json({ errors: [error.message] })
+      }
+      throw error
+    }
+  },
+)
 
 /** 快递详情及关联订单摘要 */
 adminShipmentsRouter.get('/:id', async (req, res) => {
@@ -98,46 +113,84 @@ adminShipmentsRouter.get('/:id', async (req, res) => {
 })
 
 /** 修正承运商或运单号；保留原始发货时间，不额外生成包裹 */
-adminShipmentsRouter.put('/:id', async (req, res) => {
-  const result = validateShipment(req.body)
-  if (result.errors) return res.status(400).json({ errors: result.errors })
-  const id = entityId(req.params.id)
-  const existing = await getDb().shipment.findUnique({
-    where: { id },
-    select: { order_id: true, carrier_code: true, tracking_no: true },
-  })
-  if (!existing) return res.status(404).json({ errors: ['快递记录不存在'] })
-
-  const { carrier_code, tracking_no } = result.value
-  const carrier = SHIPPING_CARRIERS.find(item => item.code === carrier_code)!
-  const identityChanged = existing.carrier_code !== carrier_code || existing.tracking_no !== tracking_no
-  const updatedAt = databaseNow()
-  try {
-    await inTransaction(async () => {
-      if (identityChanged) await getDb().shipmentTrack.deleteMany({ where: { shipment_id: id } })
-      await getDb().shipment.update({
-        where: { id },
-        data: {
-          carrier_code,
-          carrier_name: carrier.name,
-          tracking_no,
-          ...(identityChanged
-            ? { track_state: '', track_queried_at: null, track_synced_at: null, track_error: '' }
-            : {}),
-          updated_at: updatedAt,
-        },
-      })
-      await getDb().order.update({
-        where: { id: existing.order_id },
-        data: { updated_at: updatedAt },
-      })
-    })
-  }
-  catch (error) {
-    if (isUniqueConstraintError(error)) {
-      return res.status(400).json({ errors: ['相同快递公司与运单号已关联其他订单'] })
+adminShipmentsRouter.put(
+  '/:id',
+  auditRoute('shipment', 'update', { type: 'shipment', idParam: 'id' }),
+  async (req, res) => {
+    const result = validateShipment(req.body)
+    if (result.errors) {
+      setOperationError('validation_failed')
+      return res.status(400).json({ errors: result.errors })
     }
-    throw error
-  }
-  res.json({ shipment: await getAdminShipment(id) })
-})
+    const id = entityId(req.params.id)
+    const { carrier_code, tracking_no } = result.value
+
+    try {
+      const updated = await inOperationTransaction(async () => {
+        const existing = await getDb().shipment.findUnique({
+          where: { id },
+          select: {
+            order_id: true,
+            carrier_code: true,
+            tracking_no: true,
+            track_state: true,
+            order: { select: { order_no: true } },
+          },
+        })
+        if (!existing) return false
+
+        const carrier = SHIPPING_CARRIERS.find(item => item.code === carrier_code)!
+        const identityChanged = existing.carrier_code !== carrier_code || existing.tracking_no !== tracking_no
+        const updatedAt = databaseNow()
+        if (identityChanged) await getDb().shipmentTrack.deleteMany({ where: { shipment_id: id } })
+        await getDb().shipment.update({
+          where: { id },
+          data: {
+            carrier_code,
+            carrier_name: carrier.name,
+            tracking_no,
+            ...(identityChanged
+              ? { track_state: '', track_queried_at: null, track_synced_at: null, track_error: '' }
+              : {}),
+            updated_at: updatedAt,
+          },
+        })
+        await getDb().order.update({
+          where: { id: existing.order_id },
+          data: { updated_at: updatedAt },
+        })
+
+        const changes: OperationChange[] = []
+        if (existing.carrier_code !== carrier_code) {
+          changes.push({ field: 'carrier_code', before: existing.carrier_code, after: carrier_code })
+        }
+        if (identityChanged && existing.track_state !== '') {
+          changes.push({ field: 'track_state', before: existing.track_state, after: '' })
+        }
+        const changedFields = [
+          ...(existing.carrier_code !== carrier_code ? ['carrier_code'] : []),
+          ...(existing.tracking_no !== tracking_no ? ['tracking_no'] : []),
+        ]
+        await recordOperation({
+          result: 'success',
+          target: { type: 'shipment', id, name: existing.order.order_no },
+          changes,
+          metadata: { changed_fields: changedFields, noop: !identityChanged },
+        })
+        return true
+      })
+      if (!updated) {
+        setOperationError('not_found')
+        return res.status(404).json({ errors: ['快递记录不存在'] })
+      }
+    }
+    catch (error) {
+      if (isUniqueConstraintError(error)) {
+        setOperationError('conflict')
+        return res.status(400).json({ errors: ['相同快递公司与运单号已关联其他订单'] })
+      }
+      throw error
+    }
+    res.json({ shipment: await getAdminShipment(id) })
+  },
+)

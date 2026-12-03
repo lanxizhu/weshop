@@ -2,6 +2,7 @@ import express from 'express'
 import { requireAdmin, requireSuperAdmin } from './auth.js'
 import { TRUST_PROXY } from './config.js'
 import { errorHandler, httpLogger } from './logger.js'
+import { operationRequestContext } from './operation-context.js'
 import { loginRateLimit, orderCreateRateLimit, uploadRateLimit } from './rate-limit.js'
 import { addressesRouter } from './routes/addresses.js'
 import { adminAuthRouter } from './routes/admin-auth.js'
@@ -15,6 +16,7 @@ import { cartRouter } from './routes/cart.js'
 import { categoriesRouter } from './routes/categories.js'
 import { healthyRouter } from './routes/healthy.js'
 import { ordersRouter } from './routes/orders.js'
+import { operationLogsRouter } from './routes/operation-logs.js'
 import { productsRouter, statsHandler } from './routes/products.js'
 import { settingsRouter } from './routes/settings.js'
 import { statsRouter } from './routes/stats.js'
@@ -25,6 +27,7 @@ export function createApp() {
   const app = express()
 
   app.set('trust proxy', TRUST_PROXY)
+  app.use(operationRequestContext)
   app.use(httpLogger)
   app.use(express.json())
   app.use('/uploads', uploadsContentRouter)
@@ -46,7 +49,8 @@ export function createApp() {
   app.use('/api/cart', cartRouter)
   app.use('/api/orders', ordersRouter)
   app.use('/api/admin/auth', adminAuthRouter)
-  app.use('/api/admin/users', requireAdmin, requireSuperAdmin, adminUsersRouter)
+  app.use('/api/admin/users', requireAdmin, adminUsersRouter)
+  app.use('/api/admin/operation-logs', requireAdmin, requireSuperAdmin, operationLogsRouter)
   app.use('/api/admin/orders', requireAdmin, adminOrdersRouter)
   app.use('/api/admin/shipments', requireAdmin, adminShipmentsRouter)
   app.use('/api/admin/shipping-integration', requireAdmin, adminShippingIntegrationRouter)

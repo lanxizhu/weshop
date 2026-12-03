@@ -114,6 +114,12 @@ const adminUsersRoute = createRoute({
   component: lazyRouteComponent(() => import('@/pages/AdminUsers')),
 })
 
+const operationLogsRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: '/operation-logs',
+  component: lazyRouteComponent(() => import('@/pages/OperationLogs')),
+})
+
 const settingsRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/settings',
@@ -149,6 +155,7 @@ const routeTree = rootRoute.addChildren([
     shippingIntegrationRoute,
     dashboardRoute,
     adminUsersRoute,
+    operationLogsRoute,
     settingsRoute,
     resourcesRoute,
     changePasswordRoute,

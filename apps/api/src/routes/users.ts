@@ -1,6 +1,8 @@
 import { Router } from 'express'
-import type { Order, UserDetail, UserListItem } from '@weshop/shared'
+import type { OperationChange, Order, UserDetail, UserListItem } from '@weshop/shared'
 import { databaseNow, entityId, getDb, getUserById, toApi } from '../db.js'
+import { setOperationError } from '../operation-context.js'
+import { auditRoute, inOperationTransaction, recordOperation } from '../operation-log.js'
 import { validateProfile } from '../validate.js'
 import { getOrderItemsForOrders } from './orders.js'
 
@@ -89,26 +91,84 @@ usersRouter.get('/:id/orders', async (req, res) => {
 })
 
 /** 管理端修改用户昵称与头像；openid 等账号关联字段不可修改 */
-usersRouter.put('/:id/profile', async (req, res) => {
-  const parsed = validateProfile(req.body)
-  if (parsed.errors) return res.status(400).json({ errors: parsed.errors })
+usersRouter.put(
+  '/:id/profile',
+  auditRoute('user', 'update_profile', { type: 'user', idParam: 'id' }),
+  async (req, res) => {
+    const parsed = validateProfile(req.body)
+    if (parsed.errors) {
+      setOperationError('validation_failed')
+      return res.status(400).json({ errors: parsed.errors })
+    }
 
-  const result = await getDb().user.updateMany({
-    where: { id: entityId(req.params.id) },
-    data: { ...parsed.value, updated_at: databaseNow() },
-  })
-  if (result.count === 0) return res.status(404).json({ errors: ['用户不存在'] })
-  res.json({ user: await getUserById(req.params.id) })
-})
+    const id = entityId(req.params.id)
+    const user = await inOperationTransaction(async () => {
+      const existing = await getUserById(id)
+      if (!existing) return null
+      const result = await getDb().user.updateMany({
+        where: { id },
+        data: { ...parsed.value, updated_at: databaseNow() },
+      })
+      if (result.count === 0) return null
+
+      const updated = (await getUserById(id))!
+      const changes: OperationChange[] = []
+      if (parsed.value.nick_name !== undefined && existing.nick_name !== updated.nick_name) {
+        changes.push({ field: 'nick_name', before: existing.nick_name, after: updated.nick_name })
+      }
+      if (parsed.value.avatar_url !== undefined && existing.avatar_url !== updated.avatar_url) {
+        changes.push({ field: 'avatar_changed', before: false, after: true })
+      }
+      await recordOperation({
+        result: 'success',
+        target: { type: 'user', id: updated.id, name: updated.nick_name },
+        changes,
+        metadata: { noop: changes.length === 0 },
+      })
+      return updated
+    })
+    if (!user) {
+      setOperationError('not_found')
+      return res.status(404).json({ errors: ['用户不存在'] })
+    }
+    res.json({ user })
+  },
+)
 
 /** 禁用 / 恢复用户 */
-usersRouter.patch('/:id/status', async (req, res) => {
-  const status = String((req.body as { status?: unknown })?.status ?? '')
-  if (!['normal', 'disabled'].includes(status)) return res.status(400).json({ errors: ['状态不合法'] })
-  const result = await getDb().user.updateMany({
-    where: { id: entityId(req.params.id) },
-    data: { status, updated_at: databaseNow() },
-  })
-  if (result.count === 0) return res.status(404).json({ errors: ['用户不存在'] })
-  res.json({ user: await getUserById(req.params.id) })
-})
+usersRouter.patch(
+  '/:id/status',
+  auditRoute('user', 'change_status', { type: 'user', idParam: 'id' }),
+  async (req, res) => {
+    const status = String((req.body as { status?: unknown })?.status ?? '')
+    if (!['normal', 'disabled'].includes(status)) {
+      setOperationError('validation_failed')
+      return res.status(400).json({ errors: ['状态不合法'] })
+    }
+
+    const id = entityId(req.params.id)
+    const user = await inOperationTransaction(async () => {
+      const existing = await getUserById(id)
+      if (!existing) return null
+      const result = await getDb().user.updateMany({
+        where: { id },
+        data: { status, updated_at: databaseNow() },
+      })
+      if (result.count === 0) return null
+
+      const updated = (await getUserById(id))!
+      await recordOperation({
+        result: 'success',
+        target: { type: 'user', id: updated.id, name: updated.nick_name },
+        changes: [{ field: 'status', before: existing.status, after: updated.status }],
+        metadata: { noop: existing.status === updated.status },
+      })
+      return updated
+    })
+    if (!user) {
+      setOperationError('not_found')
+      return res.status(404).json({ errors: ['用户不存在'] })
+    }
+    res.json({ user })
+  },
+)

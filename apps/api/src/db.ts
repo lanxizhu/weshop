@@ -11,6 +11,7 @@ import {
 } from './database.js'
 import type { EntityId } from './database.js'
 import { logger } from './logger.js'
+import { getOperationId } from './operation-context.js'
 import { hashPassword } from './password.js'
 
 export { closeDatabase, databaseNow, entityId, getDb, inTransaction, prisma, toApi }
@@ -156,6 +157,7 @@ export async function writeStockLog(entry: StockLogEntry): Promise<void> {
       reason: entry.reason,
       ref: entry.ref ?? '',
       operator: entry.operator ?? '',
+      operation_id: getOperationId(),
     },
   })
 }

@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { NextFunction, Request, RequestHandler, Response } from 'express'
 import { TOKEN_SECRET, TOKEN_TTL_SECONDS } from './config.js'
 import { getAdminAuthById, getUserById } from './db.js'
+import { setOperationActor } from './operation-context.js'
 
 /**
  * 鉴权中间件的泛型签名：直接挂到带路径参数的路由（如 '/:id/stock-logs'）上时，
@@ -78,6 +79,7 @@ export const requireAuth: RequestHandler = async (req, res, next) => {
     res.status(403).json({ errors: ['账号已被禁用，请联系客服'] })
     return
   }
+  setOperationActor({ type: 'user', id: uid, name: user.nick_name })
   res.locals.uid = uid
   next()
 }
@@ -95,6 +97,7 @@ const requireAdminImpl: RequestHandler = async (req, res, next) => {
     res.status(403).json({ errors: ['账号已被禁用，请联系主管理员'] })
     return
   }
+  setOperationActor({ type: 'admin', id: aid, name: admin.nick_name || admin.username })
   res.locals.adminId = aid
   res.locals.isSuperAdmin = admin.is_super_admin
   next()
@@ -105,7 +108,7 @@ export const requireAdmin = requireAdminImpl as GuardMiddleware
 
 const requireSuperAdminImpl: RequestHandler = (_req, res, next) => {
   if (res.locals.isSuperAdmin !== true) {
-    res.status(403).json({ errors: ['仅 admin 主账号可管理后台用户'] })
+    res.status(403).json({ errors: ['仅 admin 主账号可执行此操作'] })
     return
   }
   next()
@@ -120,6 +123,7 @@ export const optionalAdmin: RequestHandler = async (req, res, next) => {
   const aid = payload?.role === 'admin' ? payload.aid : undefined
   const admin = typeof aid === 'number' ? await getAdminAuthById(aid) : undefined
   if (typeof aid === 'number' && admin && admin.status !== 'disabled' && payload?.tv === admin.token_version) {
+    setOperationActor({ type: 'admin', id: aid, name: admin.nick_name || admin.username })
     res.locals.adminId = aid
   }
   next()
@@ -134,6 +138,7 @@ export const requireAnyAuth: RequestHandler = async (req, res, next) => {
       res.status(403).json({ errors: ['账号已被禁用，请联系主管理员'] })
       return
     }
+    setOperationActor({ type: 'admin', id: payload!.aid!, name: admin.nick_name || admin.username })
     res.locals.adminId = payload!.aid
     next()
     return
@@ -144,6 +149,7 @@ export const requireAnyAuth: RequestHandler = async (req, res, next) => {
       res.status(403).json({ errors: ['账号已被禁用，请联系客服'] })
       return
     }
+    setOperationActor({ type: 'user', id: payload!.uid!, name: user.nick_name })
     res.locals.uid = payload!.uid
     next()
     return

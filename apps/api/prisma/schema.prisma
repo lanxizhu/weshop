@@ -248,18 +248,50 @@ model ShippingIntegration {
   @@map("shipping_integrations")
 }
 
+model OperationLog {
+  id            String    @id @db.Char(36)
+  actor_type    String    @db.VarChar(16)
+  actor_id      BigInt?   @db.BigInt
+  actor_name    String    @default("") @db.VarChar(255)
+  module        String    @db.VarChar(32)
+  action        String    @db.VarChar(64)
+  target_type   String?   @db.VarChar(32)
+  target_id     String?   @db.VarChar(255)
+  target_name   String    @default("") @db.VarChar(255)
+  result        String    @db.VarChar(16)
+  request_id    String?   @db.Char(36)
+  http_method   String?   @db.VarChar(10)
+  route         String?   @db.VarChar(255)
+  error_code    String    @default("") @db.VarChar(64)
+  error_message String    @default("") @db.VarChar(500)
+  changes       Json?
+  metadata      Json?
+  ip            String?   @db.VarChar(45)
+  user_agent    String?   @db.VarChar(512)
+  created_at    DateTime  @default(dbgenerated("CURRENT_TIMESTAMP(0)")) @db.DateTime(0)
+
+  @@index([created_at(sort: Desc), id(sort: Desc)], map: "idx_operation_logs_created")
+  @@index([actor_type, actor_id, created_at(sort: Desc), id(sort: Desc)], map: "idx_operation_logs_actor")
+  @@index([module, action, created_at(sort: Desc), id(sort: Desc)], map: "idx_operation_logs_action")
+  @@index([target_type, target_id, created_at(sort: Desc), id(sort: Desc)], map: "idx_operation_logs_target")
+  @@index([request_id], map: "idx_operation_logs_request")
+  @@map("operation_logs")
+}
+
 model StockLog {
-  id          BigInt   @id @default(autoincrement()) @db.BigInt
-  product_id  BigInt   @db.BigInt
-  sku_id      BigInt   @default(0) @db.BigInt
-  sku_name    String   @default("") @db.VarChar(255)
-  delta       Int      @db.Int
-  stock_after Int      @db.Int
-  reason      String   @db.VarChar(20)
-  ref         String   @default("") @db.VarChar(500)
-  operator    String   @default("") @db.VarChar(255)
-  created_at  DateTime @default(dbgenerated("CURRENT_TIMESTAMP(0)")) @db.DateTime(0)
+  id           BigInt   @id @default(autoincrement()) @db.BigInt
+  product_id   BigInt   @db.BigInt
+  sku_id       BigInt   @default(0) @db.BigInt
+  sku_name     String   @default("") @db.VarChar(255)
+  delta        Int      @db.Int
+  stock_after  Int      @db.Int
+  reason       String   @db.VarChar(20)
+  ref          String   @default("") @db.VarChar(500)
+  operator     String   @default("") @db.VarChar(255)
+  operation_id String?  @db.Char(36)
+  created_at   DateTime @default(dbgenerated("CURRENT_TIMESTAMP(0)")) @db.DateTime(0)
 
   @@index([product_id], map: "idx_stock_logs_product")
+  @@index([operation_id], map: "idx_stock_logs_operation")
   @@map("stock_logs")
 }

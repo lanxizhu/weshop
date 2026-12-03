@@ -6,6 +6,8 @@ import type {
 } from '@weshop/shared'
 import { Router } from 'express'
 import { UPLOAD_ORPHAN_MIN_AGE_SECONDS } from '../config.js'
+import { setOperationError } from '../operation-context.js'
+import { auditRoute, recordOperationBestEffort } from '../operation-log.js'
 import {
   hasReachedCleanupAge,
   isUploadType,
@@ -86,28 +88,61 @@ adminUploadsRouter.get('/', async (req, res) => {
   res.json(result)
 })
 
-/** 批量清理由宽限期保护，且每批删除前都会重新检查引用 */
-adminUploadsRouter.post('/cleanup', async (_req, res) => {
-  res.json(await cleanupOrphanUploads())
+/** 批量清理由宽限期保护，且每批删除前都会重新检查引用；真实失败不会被吞成成功 */
+adminUploadsRouter.post('/cleanup', auditRoute('resource', 'cleanup', { type: 'upload' }), async (_req, res) => {
+  const result = await cleanupOrphanUploads()
+  const operationResult = result.failed === 0 ? 'success' : result.deleted > 0 ? 'partial' : 'failure'
+  await recordOperationBestEffort({
+    result: operationResult,
+    metadata: {
+      stage: 'cleanup_finished',
+      requested_count: result.attempted,
+      deleted_count: result.deleted,
+      failed_count: result.failed,
+      freed_bytes: result.freedBytes,
+      partial: operationResult === 'partial',
+      noop: result.attempted === 0,
+    },
+  })
+  if (operationResult === 'failure') {
+    return res.status(502).json({ ...result, errors: ['资源清理失败，请稍后重试'] })
+  }
+  res.json({ ...result, partial: operationResult === 'partial' })
 })
 
 /** 手动删除单个对象：正在使用时返回 409，不能仅依赖前端隐藏或禁用按钮 */
-adminUploadsRouter.delete('/:type/:objectName', async (req, res) => {
-  const type = String(req.params.type)
-  const objectName = String(req.params.objectName)
-  const reference = isUploadType(type) ? parseUploadUrl(uploadUrl(type, objectName)) : null
-  if (!reference) return res.status(404).json({ errors: ['资源不存在'] })
+adminUploadsRouter.delete(
+  '/:type/:objectName',
+  auditRoute('resource', 'delete', { type: 'upload', idParam: 'objectName' }),
+  async (req, res) => {
+    const type = String(req.params.type)
+    const objectName = String(req.params.objectName)
+    const reference = isUploadType(type) ? parseUploadUrl(uploadUrl(type, objectName)) : null
+    if (!reference) {
+      setOperationError('not_found')
+      return res.status(404).json({ errors: ['资源不存在'] })
+    }
 
-  const result = await deleteUnusedUpload(reference)
-  if (result.status === 'missing') return res.status(404).json({ errors: ['资源不存在或已被删除'] })
-  if (result.status === 'in_use') {
-    const referenceCount = result.references.reduce((sum, item) => sum + item.count, 0)
-    return res.status(409).json({
-      errors: ['资源仍被业务数据引用，不能删除；请先解除全部引用'],
-      inUse: true,
-      referenceCount,
-      references: result.references,
+    const result = await deleteUnusedUpload(reference)
+    if (result.status === 'missing') {
+      setOperationError('not_found')
+      return res.status(404).json({ errors: ['资源不存在或已被删除'] })
+    }
+    if (result.status === 'in_use') {
+      setOperationError('conflict')
+      const referenceCount = result.references.reduce((sum, item) => sum + item.count, 0)
+      return res.status(409).json({
+        errors: ['资源仍被业务数据引用，不能删除；请先解除全部引用'],
+        inUse: true,
+        referenceCount,
+        references: result.references,
+      })
+    }
+    await recordOperationBestEffort({
+      result: 'success',
+      target: { type: 'upload', id: `${type}/${objectName}`, name: objectName },
+      metadata: { type, freed_bytes: result.freedBytes, stage: 'object_deleted' },
     })
-  }
-  res.json({ deleted: true, freedBytes: result.freedBytes })
-})
+    res.json({ deleted: true, freedBytes: result.freedBytes })
+  },
+)

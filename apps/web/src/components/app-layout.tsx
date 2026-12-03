@@ -11,6 +11,7 @@ import {
   Package,
   PlugZap,
   ReceiptText,
+  ScrollText,
   Settings,
   ShieldCheck,
   Tags,
@@ -46,7 +47,7 @@ import { clearToken } from '@/lib/auth'
 import { useSystemSettings } from '@/lib/system-settings'
 import { cn } from '@/lib/utils'
 
-type RoutePath = '/' | '/dashboard' | '/categories' | '/users' | '/orders' | '/shipments' | '/shipping-integration' | '/settings' | '/resources' | '/admin-users'
+type RoutePath = '/' | '/dashboard' | '/categories' | '/users' | '/orders' | '/shipments' | '/shipping-integration' | '/settings' | '/resources' | '/admin-users' | '/operation-logs'
 
 interface NavItem {
   to: RoutePath
@@ -70,6 +71,7 @@ const INTEGRATION: NavItem = { to: '/shipping-integration', label: '快递对接
 const SETTINGS: NavItem = { to: '/settings', label: '系统设置', description: '商城品牌与基础信息', icon: Settings }
 const RESOURCES: NavItem = { to: '/resources', label: '资源管理', description: '图片引用状态与安全清理', icon: Images }
 const ADMIN_USERS: NavItem = { to: '/admin-users', label: '后台用户', description: '后台登录账号与状态', icon: ShieldCheck }
+const OPERATION_LOGS: NavItem = { to: '/operation-logs', label: '操作日志', description: '服务端业务审计与库存关联', icon: ScrollText }
 
 const NAV_ENTRIES: NavEntry[] = [
   DASHBOARD,
@@ -77,7 +79,7 @@ const NAV_ENTRIES: NavEntry[] = [
   USERS,
   ORDERS,
   { ...SHIPMENTS, children: [SHIPMENTS, INTEGRATION] },
-  { ...SETTINGS, children: [SETTINGS, RESOURCES, ADMIN_USERS] },
+  { ...SETTINGS, children: [SETTINGS, RESOURCES, ADMIN_USERS, OPERATION_LOGS] },
 ]
 
 const MOBILE_SECTIONS = [
@@ -85,10 +87,14 @@ const MOBILE_SECTIONS = [
   { label: '商品与库存', items: [PRODUCTS, CATEGORIES] },
   { label: '用户与订单', items: [USERS, ORDERS] },
   { label: '快递履约', items: [SHIPMENTS, INTEGRATION] },
-  { label: '系统', items: [SETTINGS, RESOURCES, ADMIN_USERS] },
+  { label: '系统', items: [SETTINGS, RESOURCES, ADMIN_USERS, OPERATION_LOGS] },
 ] as const
 
 const FLAT_NAV_ITEMS = NAV_ENTRIES.flatMap(entry => entry.children ?? [entry])
+
+function isSuperAdminOnly(item: NavItem): boolean {
+  return item.to === ADMIN_USERS.to || item.to === OPERATION_LOGS.to
+}
 
 function isActive(pathname: string, item: NavItem): boolean {
   if (item.exact)
@@ -116,11 +122,11 @@ function navigationTriggerClass(active: boolean): string {
 }
 
 function DesktopNavigation({ pathname, isSuperAdmin }: { pathname: string, isSuperAdmin: boolean }) {
-  // 普通后台账号仍可使用系统设置和资源管理，但看不到主账号专属的后台用户入口
+  // 普通后台账号仍可使用系统设置和资源管理，但看不到主账号专属入口
   const entries: NavEntry[] = isSuperAdmin
     ? NAV_ENTRIES
     : NAV_ENTRIES.map((entry): NavEntry => entry.to === SETTINGS.to
-        ? { ...entry, children: entry.children?.filter(item => item.to !== ADMIN_USERS.to) }
+        ? { ...entry, children: entry.children?.filter(item => !isSuperAdminOnly(item)) }
         : entry)
 
   return (
@@ -274,7 +280,7 @@ function MobileNavigation({ pathname, onLogout, admin }: { pathname: string, onL
             <section key={section.label}>
               <h2 className="mb-1.5 px-3 text-xs font-medium tracking-wider text-muted-foreground">{section.label}</h2>
               <div className="space-y-1">
-                {section.items.filter(item => isSuperAdmin || item.to !== ADMIN_USERS.to).map((item) => {
+                {section.items.filter(item => isSuperAdmin || !isSuperAdminOnly(item)).map((item) => {
                   const active = isActive(pathname, item)
                   return (
                     <Link

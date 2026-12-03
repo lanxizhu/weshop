@@ -1,5 +1,7 @@
 import path from 'node:path'
 import type { ErrorRequestHandler, RequestHandler } from 'express'
+import { getOperationRequestId, setOperationError } from './operation-context.js'
+import { BusinessError } from './operation-error.js'
 import { RotatingLogFile } from './utils/rotating-log-file.js'
 import { sanitizeRequestUrl } from './utils/sanitize-url.js'
 
@@ -42,6 +44,7 @@ export const logger = {
 /** 请求日志中间件：记录方法、路径、状态码与耗时 */
 export const httpLogger: RequestHandler = (req, res, next) => {
   const start = process.hrtime.bigint()
+  const requestId = getOperationRequestId()
   res.on('finish', () => {
     const ms = Number(process.hrtime.bigint() - start) / 1e6
     const level: Level = res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info'
@@ -51,6 +54,7 @@ export const httpLogger: RequestHandler = (req, res, next) => {
       url,
       status: res.statusCode,
       ms: Math.round(ms * 10) / 10,
+      request_id: requestId,
       ip: req.ip,
     })
   })
@@ -60,14 +64,22 @@ export const httpLogger: RequestHandler = (req, res, next) => {
 /** 统一错误处理中间件：记录错误堆栈并返回一致的 JSON 响应 */
 export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
   const url = sanitizeRequestUrl(req.originalUrl)
+  if (err instanceof BusinessError) {
+    setOperationError(err.errorCode)
+    if (res.headersSent) return
+    res.status(err.statusCode).json({ errors: [err.publicMessage] })
+    return
+  }
+  const isSyntax = err.type === 'entity.parse.failed' || err instanceof SyntaxError
+  setOperationError(isSyntax ? 'validation_failed' : 'internal_error')
   logger.error(`${req.method} ${url} 未处理异常`, {
     method: req.method,
     url,
+    request_id: getOperationRequestId(),
     error: err.message,
     stack: err.stack,
   })
   if (res.headersSent) return
-  const isSyntax = err.type === 'entity.parse.failed' || err instanceof SyntaxError
   res.status(isSyntax ? 400 : 500).json({
     errors: [isSyntax ? '请求体不是合法的 JSON' : '服务器内部错误'],
   })
