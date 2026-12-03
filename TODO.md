@@ -130,7 +130,7 @@
 
 ### 批 3 · Web 性能/健壮性
 
-- [ ] **L 生产构建主 chunk 超过 500KB**：2026-11-25 `pnpm build:web` 报告 `index-*.js` 约 538KB（gzip 178KB）、`Dashboard-*.js` 约 456KB，Vite 提示 chunk 过大。建议对 React、recharts 等稳定依赖配置 `manualChunks`，或进一步拆分 Dashboard/表格组件，并测量首屏加载（排查：2026-11-25）
+- [ ] **L 生产构建主 chunk 超过 500KB**：2026-11-25 `pnpm build:web` 报告 `index-*.js` 约 538KB（gzip 178KB）、`Dashboard-*.js` 约 456KB，Vite 提示 chunk 过大。2026-12-03 复测主 chunk 约 594KB（gzip 194KB）。建议对 React、recharts 等稳定依赖配置 `manualChunks`，或进一步拆分 Dashboard/表格组件，并测量首屏加载（排查：2026-11-25、2026-12-03）
 - [ ] **L 相对 `base` 导致尾斜杠或嵌套路径直达时资源 404**：`apps/web/vite.config.ts:12` 使用 `base: './'`，构建产物引用 `./assets/...`；访问 `/orders/`、`/foo/bar` 时浏览器解析为 `/orders/assets/...`、`/foo/assets/...`，Nginx 回退 `index.html` 后脚本与样式 404，连 404 页面本身都无法加载。当前部署在根路径，应改为 `base: '/'` 或改用 hash 路由，并补直达路径回归（排查：2026-11-25）
 
 ### 批 4 · Web 安全/补全
@@ -149,8 +149,8 @@
 
 ### 批 6 · 性能与整洁（可穿插进行）
 
-- [ ] **L Taro React 插件 peer Vite 范围不一致**：`pnpm peers check` 报告 `@tarojs/plugin-framework-react@4.3.0` 期望 `vite@^4`，当前解析为 7.3.7；微信小程序使用 Webpack 且构建通过，需依据官方兼容矩阵决定锁回 Vite 4 或调整 peer 声明，不能仅为消除警告伪造兼容范围（排查：2026-11-17、2026-11-25）
-- [ ] **L 上游依赖构建与弃用告警**：2026-11-25 `pnpm build:web` 仍复现 Zod 4.6.6 两处注释位置触发 Rollup 警告，并新增 chunk 体积告警；依赖安装时 Recharts 2.15.4 等包也有弃用提示。当前构建与测试不受影响，需跟踪上游修复或评估经验证的版本组合（排查：2026-11-17、2026-11-19、2026-11-25）
+- [ ] **L Taro React 插件 peer Vite 范围不一致**：`pnpm peers check` 报告 `@tarojs/plugin-framework-react@4.3.0` 期望 `vite@^4`，当前解析为 7.3.7；微信小程序使用 Webpack 且构建通过，需依据官方兼容矩阵决定锁回 Vite 4 或调整 peer 声明，不能仅为消除警告伪造兼容范围（排查：2026-11-17、2026-11-25、2026-12-03）
+- [ ] **L 上游依赖构建与弃用告警**：2026-11-25 `pnpm build:web` 仍复现 Zod 4.6.6 两处注释位置触发 Rollup 警告，并新增 chunk 体积告警；依赖安装时 Recharts 2.15.4 等包也有弃用提示。当前构建与测试不受影响，需跟踪上游修复或评估经验证的版本组合（排查：2026-11-17、2026-11-19、2026-11-25、2026-12-03）
 - [ ] **M API 容器缺少优雅停机**：`apps/api/src/index.ts:27-30` 未保存 HTTP server，也没有 SIGTERM/SIGINT 时停止接收请求、等待在途请求、清理扫描定时器及关闭数据库的流程；Docker 滚动更新或停止会直接中断请求。应增加有超时兜底的安全退出流程（排查：2026-11-17、2026-11-25）
 - [ ] **L 仪表盘聚合存在重复全表扫描**：`apps/api/src/routes/stats.ts:30-58,62-99` 单次请求执行多组订单/明细聚合，`date(created_at)` 过滤还会绕开普通时间索引；数据量增长后会同步阻塞 Node 事件循环。应改用可走索引的时间范围、合并可复用聚合并在大数据量下测量（排查：2026-11-17、2026-11-25）
 - [ ] **L 超时关单扫描没有批量上限**：`apps/api/src/routes/orders.ts:133-154` 一次取出全部过期订单并逐单同步处理，长时间停机后的积压会长时间占用事件循环。应分批认领、让出事件循环并记录积压指标（排查：2026-11-17、2026-11-25）
@@ -185,9 +185,16 @@
 
 ### 批 11 · 商家运营与用户体验
 
-- [ ] **M 运营账号分权与操作审计**：2026-11-29 已补主账号专属的后台账号管理，但普通后台账号仍共享其余全部管理权限（`apps/api/src/auth.ts`、`apps/api/src/routes/admin-users.ts`）；库存流水只覆盖库存变更，管理员登录仅按 IP 限流，无失败计数、账号锁定或登录审计。多人运营时继续补按职责授权，并记录登录、发货、退款、商品和关键设置变更的操作者与结果（排查：2026-11-24、2026-11-25、2026-11-29）
+- [ ] **M 运营账号分权与操作审计**：2026-11-29 已补主账号专属的后台账号管理，但普通后台账号仍共享其余全部管理权限（`apps/api/src/auth.ts`、`apps/api/src/routes/admin-users.ts`）；库存流水只覆盖库存变更，管理员登录仅按 IP 限流，无失败计数、账号锁定或登录审计。多人运营时继续补按职责授权，并记录登录、发货、退款、商品和关键设置变更的操作者与结果本轮复测工作区操作日志改动时，`pnpm typecheck` 在 `apps/api/src/routes/addresses.ts:70`、`admin-orders.ts:151,189` 与 `products.ts:594,638,673` 共报 6 处错误；109 项单测通过，MySQL + MinIO API 回归通过 241/255，失败场景包括库存回补和订单 CSV 导出（排查：2026-11-24、2026-11-25、2026-11-29、2026-12-03）
 - [ ] **M 营销活动与首页配置**：首页目前提供搜索、分类与商品浏览（`apps/miniprogram/src/pages/index/index.tsx:88-127`）。运营阶段可补首页 Banner 与推荐位，以及优惠券、满减和活动价；优惠计算、叠加规则及退款分摊统一由服务端处理（排查：2026-11-24、2026-11-25）
 - [ ] **L 商品评价与收藏**：小程序现有页面涵盖浏览、购买、订单和个人资料（`apps/miniprogram/src/app.config.ts:2-14`）。有复购和口碑需求时增加收藏、订单绑定评价和后台审核；积分会员按实际运营需求排期（排查：2026-11-24、2026-11-25）
+
+### 批 12 · 生产依赖审计
+
+- [ ] **C 生产依赖审计报告 11 条漏洞公告**：`pnpm audit --prod` 报告 Taro 开发服务器及共享工具链的 `websocket-driver`（5 条）、`minimatch`（2 条）、`ws`（1 条）、`http-proxy-middleware`（2 条）和 `terser`（1 条）。已更新 `pnpm-workspace.yaml:31-40` 的依赖覆盖与 `pnpm-lock.yaml`，生产复审零漏洞；以 HEAD 源码及当前依赖配置隔离验收，类型检查、lint、两端构建、96 项单测、255 条 MySQL + MinIO API 回归均通过。当前工作区的操作日志开发改动仍有类型检查与 API 回归失败（排查：2026-12-03）
+- [ ] **C 开发依赖审计另有 29 条漏洞公告**：全量 `pnpm audit` 报告 2 条 critical、13 条 high、13 条 moderate、1 条 low，涉及 `pnpm-lock.yaml` 锁定的 `got`、`git-clone`、`http-cache-semantics`、`html-minifier`、`postcss`、`glob`、`serialize-javascript`、`decompress`、`adm-zip` 和 `minimatch`。按构建工具父包梳理升级方案并复跑全量审计（排查：2026-12-03）
+- [ ] **L selfsigned 的 node-forge 覆盖已失配**：安装提示 `pnpm-workspace.yaml:33` 的覆盖没有匹配依赖，已提交和当前的 `pnpm-lock.yaml` 均解析到已移除该依赖的 `selfsigned@5.5.0`；清理覆盖后复跑生产审计（排查：2026-12-03）
+
 
 ---
 
